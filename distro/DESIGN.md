@@ -1,0 +1,128 @@
+# Design
+
+Draft, from the first design discussion (December 2026).  Decisions are
+stated as decisions; anything still open is listed at the end.
+
+## Goals
+
+1. **Familiar.** The first desktop works the way a Mac does: menu bar,
+   dock, windows, a central file manager.  Familiarity is the point; a
+   new interface design comes later.
+2. **Command-first.** Every capability exists as a command.  Every GUI
+   action maps one-to-one to a command, and every command that changes
+   something has a GUI equivalent.
+3. **Headless by default.** A system with no display is complete and
+   fully manageable; the desktop is an add-on.
+4. **Operable by an AI.** An AI agent will run the system through the
+   CLI, so the CLI is designed for programs as much as for people.
+5. **Undoable.** System changes can be taken back wherever that is
+   technically possible.
+6. **Secure without nagging.** The system asks for permission when
+   security needs it, and not otherwise.
+
+Target hardware: consumer laptops and desktops, and virtual machines,
+on amd64 and arm64.
+
+## Architecture
+
+```
+  Desktop (shell, Settings)      CLI      AI agent (drives the CLI)
+               \                  |                /
+                +------ service API (local socket) ------+
+                                  |
+       services: network, users, updates, storage, display, ...
+                                  |
+        FreeBSD: rc.conf, ifconfig, wpa_supplicant, pkg, ZFS, ...
+```
+
+- **Only services change the system.** The desktop and the CLI hold no
+  logic of their own; they call the service API.  That is what keeps them
+  equal.
+- **One registry of commands.** Each command is declared once: its name,
+  arguments, output, the permission it needs and whether it can be
+  undone.  CLI help, GUI bindings, the agent's tool descriptions, the
+  documentation and the parity tests are all generated from it.
+- **Parity is tested.** CI fails if a command has no GUI binding (unless
+  it is marked CLI-only, such as low-level diagnostics) or if a GUI
+  control is not bound to a command.
+
+## Commands
+
+Grammar: `<cli> <area> <verb> [object] [options]`, in plain words.
+
+```
+ut wifi join "Home"
+ut user add alice --admin
+ut update install
+ut snapshot create "Before trying the beta"
+```
+
+(`ut` is a placeholder until the distribution has a name.)
+
+Every command:
+
+- prints readable text by default and a stable, documented structure
+  with `--json`;
+- supports `--dry-run`, which shows exactly what would change without
+  changing it;
+- returns a change ID when it changes something;
+- fails with a structured error: a code, a message, and a suggested fix.
+
+System-wide commands:
+
+| Command | Purpose |
+|---|---|
+| `ut help [--json]` | List every command with its arguments, so people and the agent can discover them |
+| `ut history` | Changes made, by whom (person, app or agent) and when |
+| `ut undo <change>` | Reverse a change |
+| `ut watch <area>` | Stream changes as they happen |
+
+## Undo
+
+Three levels, chosen by what a change touches:
+
+1. **Settings** (network, users, services, preferences): a journal records
+   each change's before and after state; undo applies the reverse.
+2. **System software** (updates, base packages): the update runs in a new
+   ZFS boot environment; undo boots the previous one.
+3. **Files**: periodic ZFS snapshots, browsable by time.
+
+Some actions cannot be undone, for example erasing a disk or deleting
+data older than the oldest snapshot.  The registry marks these
+irreversible, and they always need explicit confirmation.
+
+This makes **ZFS the default root file system** for installed systems.
+
+## Permissions
+
+| Tier | Examples | What happens |
+|---|---|---|
+| Read | status, lists, history | Never asks |
+| Own settings | wallpaper, keyboard, own files | Never asks |
+| System changes | Wi-Fi for everyone, users, updates | Administrator approval, remembered for a few minutes |
+| Irreversible | erase disk, delete without snapshot | Confirmation every time, even for administrators |
+
+The desktop shows a password or fingerprint prompt; the CLI asks on
+the terminal.  The AI agent runs under its own identity, every action it
+takes is recorded in `ut history`, and it cannot approve its own
+requests.
+
+## Live updates
+
+Services publish an event whenever their state changes.  The desktop and
+`ut watch` subscribe to these events, so a change made from the CLI
+appears in Settings at once, and vice versa.  Polling is used only where
+FreeBSD offers no event source.
+
+## Open questions
+
+- **How much may the agent do on its own?** For example: may it make
+  reversible system changes without asking?
+- **Names** for the distribution and the CLI.
+- **Where the AI runs:** on the machine, in the cloud, or either.
+- **Service API transport.** Proposal: JSON over a UNIX socket, described
+  by the command registry, with a D-Bus bridge for desktop apps that
+  expect D-Bus.
+- **Supported hardware list.** Wi-Fi, graphics, sleep and Bluetooth
+  support on FreeBSD varies by model, so pick reference laptops early
+  and test on them.

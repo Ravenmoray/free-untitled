@@ -24,6 +24,7 @@ applications and few settings to manage — for amd64 and arm64 computers.
 
 | Path | Purpose |
 |---|---|
+| `distro/DESIGN.md` | Goals, architecture and open design questions. |
 | `distro/distro.conf` | Name, version and links.  Installed as `/etc/defaults/distro.conf`. |
 | `distro/src.conf` | Build options for the base system, see src.conf(5). |
 | `distro/build.sh` | Builds world and kernel on FreeBSD or Linux. |
