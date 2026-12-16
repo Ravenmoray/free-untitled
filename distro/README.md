@@ -28,6 +28,8 @@ applications and few settings to manage — for amd64 and arm64 computers.
 | `distro/distro.conf` | Name, version and links.  Installed as `/etc/defaults/distro.conf`. |
 | `distro/src.conf` | Build options for the base system, see src.conf(5). |
 | `distro/build.sh` | Builds world and kernel on FreeBSD or Linux. |
+| `distro/mkimage.sh` | Makes a bootable test disk image (ZFS) from a finished build. |
+| `distro/services/` | The system services (`utd`) and command line (`ut`). |
 | `distro/brand.sh` | Regenerates `distro/branding/` from `distro.conf`. |
 | `distro/branding/` | Generated boot menu lettering and login message. |
 
@@ -91,19 +93,23 @@ way, or rebase `distro/main` onto it.
 1. **Base builds and is branded** — world and kernel build from this
    branch; the boot menu, login message, os-release and installer use
    the distribution's name.  *(In progress.)*
-2. **Bootable test image** — an amd64 memory-stick image that boots in
-   QEMU and shows the branding.
+2. **Bootable test image** — an amd64 disk image that boots in QEMU and
+   shows the branding.  *(Script written; waiting on the first build.)*
 3. **FreeBSD build host and CI** — a FreeBSD machine or VM-based CI job
    that builds amd64 and arm64 images on every push, since packaging and
    image steps need FreeBSD.
-4. **Desktop prototype** — a live image that boots straight into a
+4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
+   permission tiers; then network and Wi-Fi, users, updates and encryption.
+   *(First areas written and tested in memory: system, service, snapshot;
+   not yet tried on FreeBSD.)*
+5. **Desktop prototype** — a live image that boots straight into a
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for
    FreeBSD (for example those from the helloSystem project, after checking
    their licences) against building a new shell.
-5. **Installer and first run** — a graphical installer and a first-run
+6. **Installer and first run** — a graphical installer and a first-run
    assistant (language, keyboard, user account, network) instead of
    bsdinstall's text screens.
-6. **Updates** — our own pkgbase repository for the base system and a
+7. **Updates** — our own pkgbase repository for the base system and a
    package repository for desktop components, with one-click updates.
-7. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
+8. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.

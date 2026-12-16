@@ -5,9 +5,13 @@
 # release/tools/vmimage.subr does: install into a staging directory with
 # -DNO_ROOT, then build the file systems from the install's METALOG.
 #
+# The root file system is ZFS, laid out like FreeBSD's own VM images,
+# because snapshots and undo depend on it.  The system services
+# (distro/services) are included and enabled when Go is available.
+#
 # Usage: distro/mkimage.sh [-a amd64|arm64] [-s size] [-c] output.img
 #   -a  architecture (default: amd64)
-#   -s  size of the root file system, as makefs(8) takes it (default: 6g)
+#   -s  size of the ZFS pool, as makefs(8) takes it (default: 6g)
 #   -c  send the console to the serial port too, for headless testing
 #
 # The image has no root password.  It is for testing, not for release.
@@ -23,7 +27,7 @@ SERIAL=
 
 usage()
 {
-	sed -n '8,11p' "$0" >&2
+	sed -n '12,15p' "$0" >&2
 	exit 2
 }
 
@@ -92,19 +96,41 @@ mkdir -p "$ROOT" "$WORK/esp/EFI/BOOT"
 "$SRCDIR/distro/build.sh" -a "$ARCH" installworld installkernel \
     distribution DESTDIR="$ROOT" -DNO_ROOT
 
+if command -v go >/dev/null 2>&1; then
+	echo ">>> Building the system services"
+	"$SRCDIR/distro/services/build.sh" -a "$ARCH" "$WORK/services"
+	mkdir -p "$ROOT/usr/local/sbin" "$ROOT/usr/local/bin" \
+	    "$ROOT/usr/local/etc/rc.d"
+	cp "$WORK/services/utd" "$ROOT/usr/local/sbin/utd"
+	cp "$WORK/services/ut" "$ROOT/usr/local/bin/ut"
+	cp "$SRCDIR/distro/services/rc.d/utd" "$ROOT/usr/local/etc/rc.d/utd"
+	metalog_add usr/local/sbin/utd 0555
+	metalog_add usr/local/bin/ut 0555
+	metalog_add usr/local/etc/rc.d/utd 0555
+	SERVICES=yes
+else
+	echo ">>> Go isn't installed, so the image won't include the system services"
+	SERVICES=
+fi
+
 echo ">>> Configuring the image"
 mkdir -p "$ROOT/boot/efi"
 cat > "$ROOT/etc/fstab" <<EOF
 # Device		Mountpoint	FStype	Options	Dump	Pass#
-/dev/gpt/rootfs		/		ufs	rw	1	1
 /dev/gpt/efiboot0	/boot/efi	msdosfs	rw	2	2
 EOF
 cat > "$ROOT/etc/rc.conf" <<EOF
 hostname="$DISTRO_ID"
+zfs_enable="YES"
+zpool_reguid="zroot"
+zpool_upgrade="zroot"
 growfs_enable="YES"
 dumpdev="AUTO"
 EOF
-: > "$ROOT/boot/loader.conf"
+if [ -n "$SERVICES" ]; then
+	echo 'utd_enable="YES"' >> "$ROOT/etc/rc.conf"
+fi
+echo 'zfs_load="YES"' > "$ROOT/boot/loader.conf"
 if [ -n "$SERIAL" ]; then
 	cat >> "$ROOT/boot/loader.conf" <<-EOF
 	boot_multicons="YES"
@@ -129,10 +155,25 @@ grep 'type=dir' "$ROOT/METALOG" | cut -d ' ' -f 1 | sort -u \
     done
 env LC_ALL=C sort -u "$ROOT/METALOG" > "$WORK/METALOG"
 
-echo ">>> Building the root file system ($SIZE)"
-(cd "$ROOT" && "$MAKEFS" -t ffs -B little -D -N "$ROOT/etc" \
-    -o label=rootfs -o version=2 -o softupdates=1 -s "$SIZE" \
-    "$WORK/rootfs.ufs" "$WORK/METALOG")
+echo ">>> Building the ZFS pool ($SIZE)"
+(cd "$ROOT" && "$MAKEFS" -t zfs -B little -D -N "$ROOT/etc" -s "$SIZE" \
+    -o poolname=zroot -o bootfs=zroot/ROOT/default -o rootpath=/ \
+    -o 'fs=zroot;mountpoint=none' \
+    -o 'fs=zroot/ROOT;mountpoint=none' \
+    -o 'fs=zroot/ROOT/default;mountpoint=/;canmount=noauto' \
+    -o 'fs=zroot/home;mountpoint=/home' \
+    -o 'fs=zroot/tmp;mountpoint=/tmp;exec=on;setuid=off' \
+    -o 'fs=zroot/usr;mountpoint=/usr;canmount=off' \
+    -o 'fs=zroot/usr/ports;setuid=off' \
+    -o 'fs=zroot/usr/src' \
+    -o 'fs=zroot/usr/obj' \
+    -o 'fs=zroot/var;mountpoint=/var;canmount=off' \
+    -o 'fs=zroot/var/audit;setuid=off;exec=off' \
+    -o 'fs=zroot/var/crash;setuid=off;exec=off' \
+    -o 'fs=zroot/var/log;setuid=off;exec=off' \
+    -o 'fs=zroot/var/mail;atime=on' \
+    -o 'fs=zroot/var/tmp;setuid=off' \
+    "$WORK/zroot.zfs" "$WORK/METALOG")
 
 echo ">>> Building the EFI system partition"
 cp "$ROOT/boot/loader.efi" "$WORK/esp/EFI/BOOT/$EFINAME"
@@ -142,17 +183,17 @@ cp "$ROOT/boot/loader.efi" "$WORK/esp/EFI/BOOT/$EFINAME"
 echo ">>> Partitioning $OUTPUT"
 case $ARCH in
 amd64)
-	# Boots from BIOS through gptboot, and from UEFI.
+	# Boots from BIOS through gptzfsboot, and from UEFI.
 	"$MKIMG" -s gpt -b "$ROOT/boot/pmbr" \
-	    -p freebsd-boot/bootfs:="$ROOT/boot/gptboot" \
+	    -p freebsd-boot/bootfs:="$ROOT/boot/gptzfsboot" \
 	    -p efi/efiboot0:="$WORK/esp.img" \
-	    -p freebsd-ufs/rootfs:="$WORK/rootfs.ufs" \
+	    -p freebsd-zfs/zroot:="$WORK/zroot.zfs" \
 	    -o "$OUTPUT"
 	;;
 arm64)
 	"$MKIMG" -s gpt \
 	    -p efi/efiboot0:="$WORK/esp.img" \
-	    -p freebsd-ufs/rootfs:="$WORK/rootfs.ufs" \
+	    -p freebsd-zfs/zroot:="$WORK/zroot.zfs" \
 	    -o "$OUTPUT"
 	;;
 esac
