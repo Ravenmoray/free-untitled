@@ -123,6 +123,26 @@ the terminal.
 - **Can be limited.** Administrators can require approval for specific
   areas, for example `ut agent require-approval network`.
 
+### Where the agent's model runs
+
+The user chooses: a model running on the machine, a cloud model, or both.
+
+- **Pluggable.** The agent reaches the system only through the CLI, so
+  its model can be swapped without changing anything else.  Model
+  backends are packages; local and cloud backends share one interface.
+- **Local works offline** and keeps everything on the machine.  Consumer
+  laptops run small models well enough for routine tasks, mostly on the
+  CPU, since GPU acceleration for AI is more limited on FreeBSD than on
+  Linux.
+- **Cloud is opt-in.** Until the user turns it on, nothing the agent
+  sees leaves the machine.  When it is on, the user can keep certain
+  areas local only, for example files in their home directory.
+- **Both:** the local model handles simple tasks and offline use and hands
+  harder tasks to the cloud model, within those limits.
+- Cloud credentials are stored with the system's other secrets, never in
+  plain configuration files.
+
+
 ## Live updates
 
 Services publish an event whenever their state changes.  The desktop and
@@ -133,7 +153,6 @@ FreeBSD offers no event source.
 ## Open questions
 
 - **Names** for the distribution and the CLI.
-- **Where the AI runs:** on the machine, in the cloud, or either.
 - **Service API transport.** Proposal: JSON over a UNIX socket, described
   by the command registry, with a D-Bus bridge for desktop apps that
   expect D-Bus.
