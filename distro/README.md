@@ -45,10 +45,11 @@ distro/build.sh buildworld buildkernel
 distro/build.sh -a arm64 buildworld buildkernel
 ```
 
-On Linux (tested on Ubuntu 24.04), install the toolchain first:
+On Linux (tested on Ubuntu 24.04), install the toolchain first.  FreeBSD
+15.2's C++ library needs clang 19 or newer:
 
 ```sh
-apt-get install clang-18 lld-18 bmake libarchive-dev flex m4 time ccache
+apt-get install clang-20 lld-20 llvm-20 bmake libarchive-dev flex m4 time ccache
 distro/build.sh buildworld buildkernel
 ```
 
