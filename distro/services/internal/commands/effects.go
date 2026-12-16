@@ -24,6 +24,10 @@ func Effects(sys system.System) effect.Set {
 		KindHostname: hostnameHandler{sys},
 		KindRunning:  runningHandler{sys},
 		KindSnapshot: snapshotHandler{sys},
+		KindUser:     userHandler{sys},
+		KindMember:   memberHandler{sys},
+		KindPassword: passwordHandler{sys},
+		KindHome:     homeHandler{sys},
 	}
 }
 

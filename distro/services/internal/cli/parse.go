@@ -102,6 +102,13 @@ func ParseArgs(spec registry.Spec, rest []string) (map[string]string, error) {
 			if !ok {
 				return nil, fmt.Errorf("%s has no option --%s", spec.Name, name)
 			}
+			if a.Kind == registry.Secret {
+				if hasValue {
+					return nil, fmt.Errorf("--%s can't be given on the command line, where shell history and other people can see it; leave the value off and you'll be asked for it", name)
+				}
+				args[name] = AskSecret
+				continue
+			}
 			if !hasValue {
 				if a.Kind == registry.Bool {
 					value = "true"
@@ -124,6 +131,22 @@ func ParseArgs(spec registry.Spec, rest []string) (map[string]string, error) {
 	return args, nil
 }
 
+// AskSecret is what ParseArgs puts in place of a secret, such as a
+// password, that the user should be asked for.
+const AskSecret = "\x00ask"
+
+// SecretsToAsk lists the secrets to ask the user for: the required ones,
+// and the optional ones they asked to give.
+func SecretsToAsk(spec registry.Spec, args map[string]string) []registry.Arg {
+	var out []registry.Arg
+	for _, a := range spec.Args {
+		if a.Kind == registry.Secret && (a.Required || args[a.Name] == AskSecret) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // Usage is a command's one-line synopsis, such as
 // "service enable NAME".
 func Usage(cli string, s registry.Spec) string {
@@ -141,8 +164,11 @@ func Usage(cli string, s registry.Spec) string {
 		if a.Positional {
 			continue
 		}
+		if a.Kind == registry.Secret && a.Required {
+			continue // always asked for
+		}
 		opt := "--" + a.Name
-		if a.Kind != registry.Bool {
+		if a.Kind != registry.Bool && a.Kind != registry.Secret {
 			opt += " " + strings.ToUpper(a.Name)
 		}
 		if !a.Required {
@@ -213,6 +239,9 @@ func Detail(cli string, s registry.Spec) string {
 			if a.Default != "" {
 				help += fmt.Sprintf(" (default: %s)", a.Default)
 			}
+			if a.Kind == registry.Secret {
+				help += " (asked for, or read from standard input; never given on the command line)"
+			}
 			fmt.Fprintf(&b, "  %-14s %s\n", name, help)
 		}
 	}
@@ -220,12 +249,16 @@ func Detail(cli string, s registry.Spec) string {
 	switch {
 	case !s.Changes:
 		b.WriteString("Only reads; changes nothing.\n")
-	case s.Irreversible:
-		b.WriteString("Can't be undone, so it asks for --confirm.\n")
+	case s.Destructive:
+		b.WriteString("Destroys data and can't be undone, so it asks for --confirm.\n")
+	case s.NotUndoable:
+		b.WriteString("Can be previewed with --dry-run, but can't be undone.\n")
 	default:
 		fmt.Fprintf(&b, "Can be previewed with --dry-run and reversed with '%s undo'.\n", cli)
 	}
 	switch s.Tier {
+	case registry.TierOwn:
+		b.WriteString("Anyone may do this to their own account; for anyone else's it needs administrator approval.\n")
 	case registry.TierSystem:
 		b.WriteString("Needs administrator approval.\n")
 	case registry.TierSecurity:

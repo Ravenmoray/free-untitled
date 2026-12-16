@@ -17,12 +17,14 @@ type Fake struct {
 	rcvars    map[string]string // service -> enable variable
 	running   map[string]bool
 	snapshots map[string]Snapshot
+	acct      fakeAccounts
 	// Fail makes the named operation fail, to test rollback.
 	Fail map[string]error
 	now  func() time.Time
 }
 
-// NewFake returns a fake system with sshd, ntpd, cron and syslogd.
+// NewFake returns a fake system with sshd, ntpd, cron and syslogd, and
+// two accounts: root and an administrator called ada.
 func NewFake() *Fake {
 	return &Fake{
 		rc:       map[string]string{"hostname": "untitled", "syslogd_enable": "YES", "cron_enable": "YES"},
@@ -34,6 +36,7 @@ func NewFake() *Fake {
 		},
 		running:   map[string]bool{"cron": true, "syslogd": true},
 		snapshots: map[string]Snapshot{},
+		acct:      newFakeAccounts(),
 		Fail:      map[string]error{},
 		now:       time.Now,
 	}

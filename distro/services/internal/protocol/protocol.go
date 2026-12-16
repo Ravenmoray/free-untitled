@@ -29,7 +29,7 @@ type Request struct {
 	Args    map[string]string `json:"args,omitempty"`
 	// DryRun shows what a command would change without changing it.
 	DryRun bool `json:"dry_run,omitempty"`
-	// Confirm acknowledges that an irreversible change cannot be undone.
+	// Confirm acknowledges that a destructive change can't be undone.
 	Confirm bool `json:"confirm,omitempty"`
 	// Reason is recorded in history; the AI agent always gives one.
 	Reason string `json:"reason,omitempty"`
@@ -45,12 +45,13 @@ type Step struct {
 	Before      effect.State `json:"before"`
 	After       effect.State `json:"after"`
 	Reversible  bool         `json:"reversible"`
+	Destroys    bool         `json:"destroys,omitempty"`
 }
 
 // Needs says what a change still needs before it can be made.
 const (
 	NeedsNothing      = ""
-	NeedsConfirmation = "confirmation" // irreversible: re-run with confirm
+	NeedsConfirmation = "confirmation" // destroys data: re-run with confirm
 	NeedsApproval     = "approval"     // an administrator must approve
 )
 
@@ -62,6 +63,7 @@ const (
 	ErrConfirmation  = "needs_confirmation"
 	ErrConflict      = "conflict"       // changed since; cannot undo
 	ErrAlreadyUndone = "already_undone" // the change was undone already
+	ErrNotUndoable   = "not_undoable"   // the change can't be undone at all
 	ErrFailed        = "failed"         // the system refused the change
 	ErrInternal      = "internal"
 )

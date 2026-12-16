@@ -19,6 +19,7 @@ func All(sys system.System) []*core.Command {
 	out = append(out, systemCommands(sys)...)
 	out = append(out, serviceCommands(sys)...)
 	out = append(out, snapshotCommands(sys)...)
+	out = append(out, userCommands(sys)...)
 	return out
 }
 
@@ -362,7 +363,7 @@ func snapshotCommands(sys system.System) []*core.Command {
 					{Name: "name", Kind: registry.String, Required: true, Positional: true,
 						Help: "the snapshot, as shown by snapshot list"},
 				},
-				Tier: registry.TierSystem, Changes: true, Irreversible: true,
+				Tier: registry.TierSystem, Changes: true, Destructive: true,
 			},
 			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
 				name := a.String("name")

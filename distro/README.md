@@ -100,8 +100,9 @@ way, or rebase `distro/main` onto it.
    image steps need FreeBSD.
 4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
    permission tiers; then network and Wi-Fi, users, updates and encryption.
-   *(First areas written and tested in memory: system, service, snapshot;
-   not yet tried on FreeBSD.)*
+   *(Written and tested in memory: system, service, snapshot, user.  The
+   account backend is tested against a stand-in pw(8); nothing has run
+   on FreeBSD yet.  Next: network and Wi-Fi.)*
 5. **Desktop prototype** — a live image that boots straight into a
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for

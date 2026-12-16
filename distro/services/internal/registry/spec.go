@@ -55,6 +55,10 @@ const (
 	String Kind = "string"
 	Bool   Kind = "bool"
 	Int    Kind = "int"
+	// Secret is a string, such as a password, that is never taken from
+	// the command line, recorded in history or shown in output.  The CLI
+	// asks for it, or reads it from standard input.
+	Secret Kind = "secret"
 )
 
 // Arg describes one argument.  Positional arguments are given in order
@@ -80,10 +84,15 @@ type Spec struct {
 	// invocation may need more (enabling sshd is security-sensitive).
 	Tier Tier `json:"tier"`
 	// Changes is true for commands that change the system.  Those
-	// support --dry-run, are recorded in history and can be undone
-	// unless Irreversible.
-	Changes      bool `json:"changes"`
-	Irreversible bool `json:"irreversible,omitempty"`
+	// support --dry-run and are recorded in history.
+	Changes bool `json:"changes"`
+	// NotUndoable marks commands whose changes can't be undone, such as
+	// setting a password.  The AI agent needs approval for these.
+	NotUndoable bool `json:"not_undoable,omitempty"`
+	// Destructive marks commands that destroy data, such as deleting a
+	// snapshot.  They can't be undone, they always ask for confirmation,
+	// and only a person can run them.
+	Destructive bool `json:"destructive,omitempty"`
 	// CLIOnly marks commands that deliberately have no desktop control,
 	// such as low-level diagnostics.  Everything else must have one.
 	CLIOnly bool `json:"cli_only,omitempty"`

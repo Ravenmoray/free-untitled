@@ -2,8 +2,11 @@
 // commands itself: it asks the daemon, utd, for the command registry and
 // sends requests, so it can do exactly what the desktop can.
 //
+// Secrets such as passwords are never taken from the command line: ut
+// asks for them on the terminal, or reads them from standard input.
+//
 // Exit status: 0 success, 1 failure, 2 usage error, 3 needs approval or
-// --confirm, 4 can't undo (changed since, or already undone).
+// --confirm, 4 can't undo (changed since, already undone, or permanent).
 package main
 
 import (
@@ -12,6 +15,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"golang.org/x/term"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/cli"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
@@ -89,6 +94,24 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
+	for _, a := range cli.SecretsToAsk(spec, args) {
+		if opts.DryRun {
+			// A preview never uses the secret, so don't ask for it.
+			args[a.Name] = "(dry run)"
+			continue
+		}
+		label := strings.ReplaceAll(a.Name, "-", " ")
+		if who := args["name"]; who != "" {
+			label += " for " + who
+		}
+		v, err := readSecret(label, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return exitUsage
+		}
+		args[a.Name] = v
+	}
+
 	resp, err := c.Do(protocol.Request{
 		Op: protocol.OpCall, Command: spec.Name, Args: args,
 		DryRun: opts.DryRun, Confirm: opts.Confirm, Reason: opts.Reason,
@@ -120,6 +143,64 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	return exitCode(resp)
 }
 
+// readSecret asks for a secret such as a password.  On a terminal it is
+// typed twice without being shown; otherwise it is the first line of
+// standard input, so scripts can pipe it in.
+var readSecret = func(label string, prompt io.Writer) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		line, err := readLine(os.Stdin)
+		if err != nil {
+			return "", fmt.Errorf("couldn't read the %s from standard input: %v", label, err)
+		}
+		return line, nil
+	}
+	ask := func(p string) (string, error) {
+		fmt.Fprint(prompt, p)
+		b, err := term.ReadPassword(fd)
+		fmt.Fprintln(prompt)
+		return string(b), err
+	}
+	first, err := ask("New " + label + ": ")
+	if err != nil {
+		return "", err
+	}
+	again, err := ask("Type it again: ")
+	if err != nil {
+		return "", err
+	}
+	if first != again {
+		return "", fmt.Errorf("the two didn't match, so nothing was changed")
+	}
+	return first, nil
+}
+
+// readLine reads up to the first line break, a byte at a time so nothing
+// after it is consumed.
+func readLine(r io.Reader) (string, error) {
+	var b []byte
+	one := make([]byte, 1)
+	for {
+		n, err := r.Read(one)
+		if n == 1 {
+			if one[0] == '\n' {
+				break
+			}
+			b = append(b, one[0])
+		}
+		if err == io.EOF {
+			if len(b) == 0 {
+				return "", fmt.Errorf("nothing was given")
+			}
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return strings.TrimSuffix(string(b), "\r"), nil
+}
+
 func exitCode(resp protocol.Response) int {
 	if resp.OK {
 		return exitOK
@@ -129,7 +210,7 @@ func exitCode(resp protocol.Response) int {
 		return exitUsage
 	case protocol.ErrApproval, protocol.ErrConfirmation:
 		return exitNeeds
-	case protocol.ErrConflict, protocol.ErrAlreadyUndone:
+	case protocol.ErrConflict, protocol.ErrAlreadyUndone, protocol.ErrNotUndoable:
 		return exitConflict
 	}
 	return exitFailed

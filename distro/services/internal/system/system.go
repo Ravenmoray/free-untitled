@@ -36,7 +36,80 @@ type System interface {
 	DestroySnapshot(name string) error
 
 	Info() (Info, error)
+
+	Users
 }
+
+// Users is the part of System that manages login accounts.
+type Users interface {
+	// Users lists every account in /etc/passwd, system ones included.
+	Users() ([]User, error)
+	// AddUser creates an account, locked until it has a password.  If
+	// the home folder exists it is kept as it is, and so are the mail
+	// and crontab RemoveUser set aside for the same name and user ID;
+	// otherwise a new home folder is made.
+	AddUser(u User) error
+	// UpdateUser changes an account's full name and shell.
+	UpdateUser(u User) error
+	// RemoveUser deletes an account but keeps its home folder.  Its
+	// mail and crontab, which pw(8) would delete, are set aside so the
+	// account can be restored.
+	RemoveUser(name string) error
+	// NextIDs returns the user and group IDs a new account should get.
+	NextIDs() (uid, gid int, err error)
+
+	// GroupMembers lists a group's extra members (not those for whom it
+	// is the primary group).
+	GroupMembers(group string) ([]string, error)
+	// MemberOf lists the groups a user is an extra member of.
+	MemberOf(user string) ([]string, error)
+	AddToGroup(group, user string) error
+	RemoveFromGroup(group, user string) error
+
+	// Password says how an account signs in: "" if there's no account,
+	// "locked", "none" for an empty password, or "fp:" and a short
+	// fingerprint of the password hash.  The fingerprint is a hash of
+	// the salted hash: it identifies a password without revealing it.
+	Password(name string) (string, error)
+	// SetPassword sets a new password.
+	SetPassword(name, password string) error
+	// LockPassword stops an account signing in with a password, and
+	// sets the old password hash aside, so RestorePassword can put it
+	// back.
+	LockPassword(name string) error
+	// RestorePassword puts back a password hash LockPassword set aside.
+	RestorePassword(name, fingerprint string) error
+
+	// Home reports whether a home folder exists and who owns it.
+	Home(path string) (exists bool, uid, gid int, err error)
+	// RemoveHome deletes a home folder and everything in it.  It only
+	// deletes a real folder directly under /home whose owner is a
+	// person's user ID that no account has any more.
+	RemoveHome(path string) error
+
+	// Shells lists the login shells in /etc/shells.
+	Shells() ([]string, error)
+}
+
+// User is a login account.
+type User struct {
+	Name     string `json:"name"`
+	UID      int    `json:"uid"`
+	GID      int    `json:"gid"`
+	FullName string `json:"full_name"`
+	Home     string `json:"home"`
+	Shell    string `json:"shell"`
+}
+
+// Person reports whether an account belongs to a person rather than to
+// the system.  FreeBSD gives people IDs from 1000 up; 65534 is nobody.
+func (u User) Person() bool {
+	return u.UID >= 1000 && u.UID < 65534
+}
+
+// AdminGroup is the group whose members are administrators.  On FreeBSD
+// only its members may use su(1).
+const AdminGroup = "wheel"
 
 // Snapshot is a ZFS snapshot.
 type Snapshot struct {

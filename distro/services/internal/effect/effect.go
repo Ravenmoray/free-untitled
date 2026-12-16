@@ -46,6 +46,9 @@ type Effect struct {
 	Target string `json:"target"`
 	Before State  `json:"before"`
 	After  State  `json:"after"`
+	// Secret is passed to handlers that need one, such as a new
+	// password.  It is never stored or sent anywhere.
+	Secret string `json:"-"`
 }
 
 // Handler knows how to read and change one kind of target.
@@ -60,6 +63,18 @@ type Handler interface {
 	// into state to faithfully.  A deleted snapshot, for example, cannot
 	// be recreated with its old contents.
 	CanRestore(from, to State) bool
+}
+
+// SecretApplier is implemented by handlers whose changes need a secret,
+// such as a password, that must not be part of the recorded state.
+type SecretApplier interface {
+	ApplySecret(target string, to State, secret string) error
+}
+
+// Destroyer is implemented by handlers whose changes can destroy data,
+// such as deleting a snapshot.
+type Destroyer interface {
+	Destroys(from, to State) bool
 }
 
 // Set is the collection of handlers, by kind.
@@ -81,6 +96,32 @@ func (s Set) Describe(e Effect) string {
 		return fmt.Sprintf("%s %s: %s -> %s", e.Kind, e.Target, e.Before, e.After)
 	}
 	return h.Describe(e.Target, e.Before, e.After)
+}
+
+// Apply makes an effect, passing its secret if it has one.
+func (s Set) Apply(e Effect) error {
+	h, err := s.Handler(e.Kind)
+	if err != nil {
+		return err
+	}
+	if e.Secret != "" {
+		sa, ok := h.(SecretApplier)
+		if !ok {
+			return fmt.Errorf("%s changes don't take secrets", e.Kind)
+		}
+		return sa.ApplySecret(e.Target, e.After, e.Secret)
+	}
+	return h.Apply(e.Target, e.After)
+}
+
+// Destroys reports whether an effect destroys data.
+func (s Set) Destroys(e Effect) bool {
+	h, err := s.Handler(e.Kind)
+	if err != nil {
+		return false
+	}
+	d, ok := h.(Destroyer)
+	return ok && d.Destroys(e.Before, e.After)
 }
 
 // Reversible reports whether an effect can be undone.

@@ -58,6 +58,8 @@ type Intent struct {
 	Kind   string
 	Target string
 	To     effect.State
+	// Secret is passed to the handler and never recorded.
+	Secret string
 }
 
 // Plan is what a changing command wants to do.
@@ -169,7 +171,7 @@ func (e *Engine) Call(a Actor, req protocol.Request) protocol.Response {
 	ctx := &Context{Actor: a, DryRun: req.DryRun}
 
 	if !cmd.Changes {
-		if perr := e.authorize(a, cmd.Area(), cmd.Tier, false); perr != nil {
+		if perr := e.authorize(a, cmd.Area(), cmd.Tier, true, false); perr != nil {
 			return fail(perr)
 		}
 		res, err := cmd.Query(ctx, args)
@@ -212,10 +214,11 @@ func (e *Engine) resolve(intents []Intent) ([]effect.Effect, error) {
 		if err != nil {
 			return nil, err
 		}
-		if before.Equal(in.To) {
+		// A secret, such as a new password, always changes its target.
+		if in.Secret == "" && before.Equal(in.To) {
 			continue
 		}
-		out = append(out, effect.Effect{Kind: in.Kind, Target: in.Target, Before: before, After: in.To})
+		out = append(out, effect.Effect{Kind: in.Kind, Target: in.Target, Before: before, After: in.To, Secret: in.Secret})
 	}
 	return out, nil
 }
@@ -230,6 +233,7 @@ func (e *Engine) steps(effects []effect.Effect) []protocol.Step {
 			Before:      ef.Before,
 			After:       ef.After,
 			Reversible:  e.effects.Reversible(ef),
+			Destroys:    e.effects.Destroys(ef),
 		}
 	}
 	return out
@@ -241,20 +245,29 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 	if plan.Area != "" {
 		area = plan.Area
 	}
+	for i, ef := range effects {
+		// A step with a secret can't be taken back if a later step
+		// fails, so it has to come last.
+		if ef.Secret != "" && i != len(effects)-1 {
+			return fail(&protocol.Error{Code: protocol.ErrInternal,
+				Message: cmd.Name + " puts a secret before other steps."})
+		}
+	}
 	steps := e.steps(effects)
-	irreversible := cmd.Irreversible
+	undoable, destructive := !cmd.NotUndoable, cmd.Destructive
 	for _, s := range steps {
-		irreversible = irreversible || !s.Reversible
+		undoable = undoable && s.Reversible
+		destructive = destructive || s.Destroys
 	}
 
-	needs, perr := protocol.NeedsNothing, e.authorize(a, area, tier, irreversible)
+	needs, perr := protocol.NeedsNothing, e.authorize(a, area, tier, undoable, destructive)
 	if perr != nil {
 		needs = protocol.NeedsApproval
-	} else if irreversible && !req.Confirm {
+	} else if destructive && !req.Confirm {
 		needs = protocol.NeedsConfirmation
 		perr = &protocol.Error{
 			Code:    protocol.ErrConfirmation,
-			Message: "This can't be undone:\n" + bullets(steps),
+			Message: "This destroys data and can't be undone:\n" + bullets(steps),
 			Fix:     "If you're sure, run it again with --confirm.",
 		}
 	}
@@ -264,7 +277,7 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 		case protocol.NeedsApproval:
 			text += "\n" + perr.Message
 		case protocol.NeedsConfirmation:
-			text += "\nThis can't be undone, so it needs --confirm."
+			text += "\nThis destroys data and can't be undone, so it needs --confirm."
 		}
 		resp := success(text, plan.Data)
 		resp.Plan, resp.Needs = steps, needs
@@ -281,15 +294,20 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 		resp.Plan = steps
 		return resp
 	}
+	recorded := make([]effect.Effect, len(effects))
+	for i, ef := range effects {
+		ef.Secret = ""
+		recorded[i] = ef
+	}
 	change, err := e.journal.Append(journal.Change{
 		Time:    e.Now().UTC(),
 		Actor:   a.Actor,
 		Command: cmd.Name,
-		Args:    args,
+		Args:    redact(cmd.Spec, args),
 		Reason:  req.Reason,
 		Summary: plan.Done,
 		Tier:    tier,
-		Effects: effects,
+		Effects: recorded,
 		Undoes:  plan.Undoes,
 	})
 	if err != nil {
@@ -303,7 +321,7 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 	}
 
 	text := plan.Done + "."
-	if irreversible {
+	if !undoable {
 		text += fmt.Sprintf("\nChange %d. It can't be undone.", change.ID)
 	} else {
 		text += fmt.Sprintf("\nChange %d. To undo it: %s undo %d", change.ID, CLIName, change.ID)
@@ -318,11 +336,7 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 // are reversed, so a change happens completely or not at all.
 func (e *Engine) apply(effects []effect.Effect) error {
 	for i, ef := range effects {
-		h, err := e.effects.Handler(ef.Kind)
-		if err == nil {
-			err = h.Apply(ef.Target, ef.After)
-		}
-		if err != nil {
+		if err := e.effects.Apply(ef); err != nil {
 			msg := fmt.Sprintf("Couldn't %s: %v", lowerFirst(e.effects.Describe(ef)), err)
 			if rerr := e.revert(effects, i); rerr != nil {
 				return fmt.Errorf("%s. Taking back the earlier steps also failed: %v", msg, rerr)
@@ -331,6 +345,21 @@ func (e *Engine) apply(effects []effect.Effect) error {
 				msg += ". The earlier steps were taken back"
 			}
 			return errors.New(msg + ".")
+		}
+		if ef.Secret != "" {
+			// The state a secret leads to, such as a password's
+			// fingerprint, is only known once it's applied.
+			h, err := e.effects.Handler(ef.Kind)
+			if err == nil {
+				err = func() error {
+					now, err := h.Read(ef.Target)
+					effects[i].After = now
+					return err
+				}()
+			}
+			if err != nil {
+				return fmt.Errorf("%s, but reading the result failed: %v", e.effects.Describe(ef), err)
+			}
 		}
 	}
 	return nil
@@ -353,12 +382,19 @@ func (e *Engine) revert(effects []effect.Effect, n int) error {
 }
 
 // authorize applies the permission tiers in distro/DESIGN.md.
-func (e *Engine) authorize(a Actor, area string, tier registry.Tier, irreversible bool) *protocol.Error {
+func (e *Engine) authorize(a Actor, area string, tier registry.Tier, undoable, destructive bool) *protocol.Error {
 	agent := a.Kind == "agent"
-	if irreversible && agent {
+	if agent && destructive {
 		return &protocol.Error{
 			Code:    protocol.ErrApproval,
-			Message: "This change can't be undone, so a person has to make it.",
+			Message: "This destroys data, so a person has to do it.",
+			Fix:     "Ask the user to run it.",
+		}
+	}
+	if agent && !undoable {
+		return &protocol.Error{
+			Code:    protocol.ErrApproval,
+			Message: "This change can't be undone, so the agent needs approval for it.",
 			Fix:     "Ask the user to run it.",
 		}
 	}
@@ -401,6 +437,19 @@ func (e *Engine) authorize(a Actor, area string, tier registry.Tier, irreversibl
 			Fix:     "Run it as root, for example with sudo.",
 		}
 	}
+}
+
+// redact hides secret arguments, such as passwords, before a change is
+// recorded or returned.
+func redact(spec registry.Spec, args Args) Args {
+	out := make(Args, len(args))
+	for k, v := range args {
+		if a, ok := spec.Arg(k); ok && a.Kind == registry.Secret {
+			v = "(hidden)"
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func asError(err error) *protocol.Error {

@@ -18,12 +18,20 @@ ut service enable ntpd --reason "keep the clock right"
 ut history
 ut undo 1
 ut snapshot create "Before trying the beta"
+ut user add ada --full-name "Ada Lovelace" --admin --password
 ut watch                             # changes as they happen
 ```
 
 Every command takes `--json` for structured output.  Exit status: 0
 success, 1 failure, 2 usage error, 3 needs approval or `--confirm`,
-4 can't undo (changed since, or already undone).
+4 can't undo (changed since, already undone, or permanent).
+
+Passwords never go on the command line.  `--password` takes no value:
+`ut` asks for the password twice without showing it, or, when standard
+input isn't a terminal, reads it as the first line, so scripts can pipe
+it in.  It reaches `utd` over its socket and goes straight to pw(8) on
+standard input; history keeps only `(hidden)`, and a fingerprint of the
+salted hash so undo can tell whether the password changed since.
 
 ## What's here
 
@@ -32,7 +40,34 @@ success, 1 failure, 2 usage error, 3 needs approval or `--confirm`,
 | system | `info`, `rename` |
 | service | `list`, `status`, `enable`, `disable`, `start`, `stop` |
 | snapshot | `list`, `create`, `delete` |
+| user | `list`, `show`, `add`, `delete`, `set-password`, `grant-admin`, `revoke-admin`, `set-full-name`, `set-shell` |
 | (built in) | `history`, `undo` |
+
+### Accounts
+
+Accounts are changed with pw(8), so the system's own rules apply.  An
+administrator is a member of `wheel`, which on FreeBSD is also who may
+use su(1).
+
+- **Deleting an account keeps its home folder**, and can be undone: the
+  account comes back with the same user ID, groups and password.  pw
+  would delete the account's crontab and mail even so, so `utd` sets
+  them aside under `/var/db/utd/accounts` first, along with the
+  password hash (all readable only by root).
+- `--remove-home` also deletes the home folder.  That destroys data, so
+  it asks for `--confirm`, can't be undone, and the agent can't do it.
+  It only deletes a real folder directly in `/home` whose owner no
+  longer has an account.
+- Adding an account whose home folder is still there gives it that
+  folder's owner as its user ID, so the files are its own again.
+- Setting a password can't be undone; restoring an old password is not
+  something undo should do.  It needs no `--confirm`, since nothing is
+  lost.
+- There is always at least one administrator: the last one can't be
+  deleted or demoted.  Root and other system accounts are left to pw(8).
+- People can change their own full name and shell.  Everything else is
+  security-sensitive.  Changing your own password still goes through
+  passwd(1) for now, since it has to check the old one.
 
 ## How a change works
 
@@ -46,7 +81,19 @@ success, 1 failure, 2 usage error, 3 needs approval or `--confirm`,
 4. It records the change, with each target's state before and after,
    in the journal (`/var/db/utd/journal.jsonl`) and notifies watchers.
 5. `undo` sets each target back, but only if it is still in the state the
-   change left it in, so it never overwrites a newer change.
+   change left it in, so it never overwrites a newer change, and only if
+   every step can be reversed faithfully: a deleted snapshot can't be
+   brought back, so undo refuses rather than make an empty one.
+
+Two flags in the registry say what can't be undone.  **Not undoable**
+changes, such as setting a password, lose nothing, so they run without
+`--confirm`; the agent needs approval for them.  **Destructive**
+changes, such as deleting a snapshot or a home folder, destroy data:
+they ask for `--confirm` every time, and only a person can make them.
+
+Secrets reach the command that needs them but are cleared before
+anything is recorded, and must be a change's last step, so taking back
+a failed change never needs one.
 
 ## Developing
 

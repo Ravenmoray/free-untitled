@@ -82,3 +82,36 @@ func TestUsage(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestSecretsAreNeverArguments(t *testing.T) {
+	spec := registry.Spec{Name: "user set-password", Args: []registry.Arg{
+		{Name: "name", Kind: registry.String, Required: true, Positional: true},
+		{Name: "password", Kind: registry.Secret, Required: true},
+		{Name: "hint", Kind: registry.Secret},
+	}}
+	for _, argv := range [][]string{
+		{"ada", "--password=hunter2"},
+		{"ada", "--hint=hunter2"},
+	} {
+		if _, err := ParseArgs(spec, argv); err == nil {
+			t.Errorf("%q: want an error for a secret on the command line", argv)
+		}
+	}
+	// "--password value" must not swallow the value as the password.
+	if _, err := ParseArgs(spec, []string{"--password", "hunter2"}); err != nil {
+		t.Fatal(err)
+	}
+	args, err := ParseArgs(spec, []string{"--password", "ada"})
+	if err != nil || args["name"] != "ada" || args["password"] != AskSecret {
+		t.Fatalf("got %q, %v", args, err)
+	}
+	if got := SecretsToAsk(spec, map[string]string{"name": "ada"}); len(got) != 1 || got[0].Name != "password" {
+		t.Fatalf("want the required password asked for, got %+v", got)
+	}
+	if got := SecretsToAsk(spec, map[string]string{"hint": AskSecret}); len(got) != 2 {
+		t.Fatalf("want both secrets asked for, got %+v", got)
+	}
+	if u := Usage("ut", spec); u != "ut user set-password NAME [--hint]" {
+		t.Fatalf("usage: %q", u)
+	}
+}

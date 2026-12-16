@@ -87,9 +87,14 @@ Three levels, chosen by what a change touches:
    ZFS boot environment; undo boots the previous one.
 3. **Files**: periodic ZFS snapshots, browsable by time.
 
-Some actions cannot be undone, for example erasing a disk or deleting
-data older than the oldest snapshot.  The registry marks these
-irreversible, and they always need explicit confirmation.
+Some actions cannot be undone.  The registry tells two kinds apart:
+
+- **Destructive** actions lose data, for example erasing a disk,
+  deleting a snapshot or deleting a home folder.  They always need
+  explicit confirmation, and only a person can do them.
+- **Permanent** actions lose nothing but can't sensibly be reversed, for
+  example setting a password: undo should never bring back an old
+  password.  They need no confirmation, but the agent asks first.
 
 This makes **ZFS the default root file system** for installed systems.
 
@@ -101,7 +106,7 @@ This makes **ZFS the default root file system** for installed systems.
 | Own settings | wallpaper, keyboard, own files | Never asks |
 | System changes | Wi-Fi for everyone, services, updates | Administrator approval, remembered for a few minutes |
 | Security-sensitive | users and admin rights, passwords and keys, firewall, remote access, the agent's own permissions | Administrator approval every time |
-| Irreversible | erase disk, delete without snapshot | Confirmation every time, even for administrators |
+| Destructive | erase disk, delete a snapshot or home folder | Confirmation every time, even for administrators; never the agent |
 
 Security-sensitive changes are separate from other system changes
 because undoing them does not undo their effect: an SSH port that was
@@ -115,8 +120,9 @@ the terminal.
 - **Acts on its own** for anything that can be undone: own settings and
   system changes alike.  Before a change that touches files, the service
   takes a ZFS snapshot so the change stays undoable.
-- **Asks first** for security-sensitive and irreversible changes, and
-  never approves its own requests.
+- **Asks first** for security-sensitive and permanent changes, and
+  never approves its own requests.  It can't make destructive changes
+  at all: a person has to.
 - **Is visible.** It runs under its own identity; every change it makes
   is in `ut history` with its reason, and the desktop shows a
   notification with an Undo button.

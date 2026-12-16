@@ -18,11 +18,27 @@ import (
 type Host struct {
 	// RCConf is the file rc variables are read from and written to.
 	RCConf string
+	// Etc holds passwd, master.passwd, group and shells.
+	Etc string
+	// HomeRoot is where people's home folders are.
+	HomeRoot string
+	// CronTabs and MailDir hold files pw(8) deletes with an account.
+	CronTabs, MailDir string
+	// Stash keeps what a deleted account needs to be restored: its
+	// crontab, mail and password hash.  Only root may read it.
+	Stash string
 }
 
 // NewHost returns the running system.
 func NewHost() *Host {
-	return &Host{RCConf: "/etc/rc.conf"}
+	return &Host{
+		RCConf:   "/etc/rc.conf",
+		Etc:      "/etc",
+		HomeRoot: "/home",
+		CronTabs: "/var/cron/tabs",
+		MailDir:  "/var/mail",
+		Stash:    "/var/db/utd/accounts",
+	}
 }
 
 // run runs a command and returns its standard output.  On failure the

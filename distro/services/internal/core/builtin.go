@@ -68,6 +68,9 @@ func (e *Engine) undoCommand() *Command {
 					Fix:     fmt.Sprintf("To redo it, undo change %d.", c.UndoneBy),
 				}
 			}
+			if err := e.checkUndoable(c); err != nil {
+				return nil, err
+			}
 			if err := e.checkUnchanged(c); err != nil {
 				return nil, err
 			}
@@ -84,6 +87,31 @@ func (e *Engine) undoCommand() *Command {
 			return plan, nil
 		},
 	}
+}
+
+// checkUndoable refuses changes that can't be reversed faithfully, such
+// as deleting a snapshot or setting a password.
+func (e *Engine) checkUndoable(c journal.Change) error {
+	refuse := func(why string) error {
+		return &protocol.Error{
+			Code:    protocol.ErrNotUndoable,
+			Message: fmt.Sprintf("Change %d (%s) can't be undone: %s.", c.ID, c.Summary, why),
+		}
+	}
+	if cmd, ok := e.commands[c.Command]; ok {
+		switch {
+		case cmd.Destructive:
+			return refuse("it destroyed data")
+		case cmd.NotUndoable:
+			return refuse("this kind of change is permanent")
+		}
+	}
+	for _, ef := range c.Effects {
+		if !e.effects.Reversible(ef) {
+			return refuse(lowerFirst(e.effects.Describe(ef)) + " can't be reversed")
+		}
+	}
+	return nil
 }
 
 // checkUnchanged makes sure every target a change touched is still as the
