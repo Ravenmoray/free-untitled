@@ -1,0 +1,160 @@
+#!/bin/sh
+#
+# Make a bootable GPT disk image from a finished distro/build.sh build.
+# It works without root access, on FreeBSD or Linux, the same way
+# release/tools/vmimage.subr does: install into a staging directory with
+# -DNO_ROOT, then build the file systems from the install's METALOG.
+#
+# Usage: distro/mkimage.sh [-a amd64|arm64] [-s size] [-c] output.img
+#   -a  architecture (default: amd64)
+#   -s  size of the root file system, as makefs(8) takes it (default: 6g)
+#   -c  send the console to the serial port too, for headless testing
+#
+# The image has no root password.  It is for testing, not for release.
+
+set -eu
+
+SRCDIR=$(cd "$(dirname "$0")/.." && pwd)
+. "$SRCDIR/distro/distro.conf"
+
+ARCH=amd64
+SIZE=6g
+SERIAL=
+
+usage()
+{
+	sed -n '8,11p' "$0" >&2
+	exit 2
+}
+
+while getopts a:cs: opt; do
+	case $opt in
+	a) ARCH=$OPTARG ;;
+	c) SERIAL=yes ;;
+	s) SIZE=$OPTARG ;;
+	*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || usage
+mkdir -p "$(dirname "$1")"
+OUTPUT="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+
+case $ARCH in
+amd64) TARGET=amd64 TARGET_ARCH=amd64 EFINAME=BOOTX64.EFI ;;
+arm64) TARGET=arm64 TARGET_ARCH=aarch64 EFINAME=BOOTAA64.EFI ;;
+*) echo "mkimage.sh: unsupported architecture: $ARCH" >&2; exit 2 ;;
+esac
+
+OBJDIR=${OBJDIR:-$(dirname "$SRCDIR")/obj}
+WORLDTMP="$OBJDIR$SRCDIR/$TARGET.$TARGET_ARCH/tmp"
+WORK="$OBJDIR/image.$ARCH"
+ROOT="$WORK/root"
+
+# Use the makefs and mkimg the build bootstrapped, falling back to the
+# host's own on FreeBSD.
+find_tool()
+{
+	local found
+
+	found=$(find "$WORLDTMP/legacy" -name "$1" -type f -perm -u+x \
+	    2>/dev/null | head -1)
+	if [ -z "$found" ]; then
+		found=$(command -v "$1" 2>/dev/null || :)
+	fi
+	if [ -z "$found" ]; then
+		echo "mkimage.sh: no $1 found; build with distro/build.sh first" >&2
+		exit 1
+	fi
+	echo "$found"
+}
+MAKEFS=$(find_tool makefs)
+MKIMG=$(find_tool mkimg)
+
+# Record a file or directory we added in the METALOG, so makefs gives it
+# the right owner and mode.
+metalog_add()
+{
+	local path=$1 mode=${2:-} type
+
+	if [ -d "$ROOT/$path" ]; then
+		type=dir; mode=${mode:-0755}
+	else
+		type=file; mode=${mode:-0644}
+	fi
+	echo "./$path type=$type uname=root gname=wheel mode=$mode" \
+	    >> "$ROOT/METALOG"
+}
+
+echo ">>> Installing $DISTRO_NAME ($ARCH) into $ROOT"
+rm -rf "$WORK"
+mkdir -p "$ROOT" "$WORK/esp/EFI/BOOT"
+"$SRCDIR/distro/build.sh" -a "$ARCH" installworld installkernel \
+    distribution DESTDIR="$ROOT" -DNO_ROOT
+
+echo ">>> Configuring the image"
+mkdir -p "$ROOT/boot/efi"
+cat > "$ROOT/etc/fstab" <<EOF
+# Device		Mountpoint	FStype	Options	Dump	Pass#
+/dev/gpt/rootfs		/		ufs	rw	1	1
+/dev/gpt/efiboot0	/boot/efi	msdosfs	rw	2	2
+EOF
+cat > "$ROOT/etc/rc.conf" <<EOF
+hostname="$DISTRO_ID"
+growfs_enable="YES"
+dumpdev="AUTO"
+EOF
+: > "$ROOT/boot/loader.conf"
+if [ -n "$SERIAL" ]; then
+	cat >> "$ROOT/boot/loader.conf" <<-EOF
+	boot_multicons="YES"
+	boot_serial="YES"
+	console="comconsole,vidconsole"
+	EOF
+fi
+# growfs(7) only runs on the first boot.
+: > "$ROOT/firstboot"
+for f in etc/fstab etc/rc.conf boot/loader.conf firstboot; do
+	metalog_add "$f"
+done
+metalog_add boot/efi
+
+# Directories created outside the install, such as by distribution, are
+# not always in the METALOG.
+grep 'type=dir' "$ROOT/METALOG" | cut -d ' ' -f 1 | sort -u \
+    > "$WORK/metalog.dirs"
+(cd "$ROOT" && find . -mindepth 1 -type d) | sort |
+    comm -23 - "$WORK/metalog.dirs" | while read -r dir; do
+	metalog_add "${dir#./}"
+    done
+env LC_ALL=C sort -u "$ROOT/METALOG" > "$WORK/METALOG"
+
+echo ">>> Building the root file system ($SIZE)"
+(cd "$ROOT" && "$MAKEFS" -t ffs -B little -D -N "$ROOT/etc" \
+    -o label=rootfs -o version=2 -o softupdates=1 -s "$SIZE" \
+    "$WORK/rootfs.ufs" "$WORK/METALOG")
+
+echo ">>> Building the EFI system partition"
+cp "$ROOT/boot/loader.efi" "$WORK/esp/EFI/BOOT/$EFINAME"
+"$MAKEFS" -t msdos -o fat_type=32 -o sectors_per_cluster=1 \
+    -o volume_label=EFISYS -s 260m "$WORK/esp.img" "$WORK/esp"
+
+echo ">>> Partitioning $OUTPUT"
+case $ARCH in
+amd64)
+	# Boots from BIOS through gptboot, and from UEFI.
+	"$MKIMG" -s gpt -b "$ROOT/boot/pmbr" \
+	    -p freebsd-boot/bootfs:="$ROOT/boot/gptboot" \
+	    -p efi/efiboot0:="$WORK/esp.img" \
+	    -p freebsd-ufs/rootfs:="$WORK/rootfs.ufs" \
+	    -o "$OUTPUT"
+	;;
+arm64)
+	"$MKIMG" -s gpt \
+	    -p efi/efiboot0:="$WORK/esp.img" \
+	    -p freebsd-ufs/rootfs:="$WORK/rootfs.ufs" \
+	    -o "$OUTPUT"
+	;;
+esac
+
+echo ">>> Done: $OUTPUT"
