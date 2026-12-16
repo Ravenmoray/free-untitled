@@ -18,16 +18,22 @@ type Fake struct {
 	running   map[string]bool
 	snapshots map[string]Snapshot
 	acct      fakeAccounts
+	net       fakeNet
 	// Fail makes the named operation fail, to test rollback.
 	Fail map[string]error
 	now  func() time.Time
 }
 
-// NewFake returns a fake system with sshd, ntpd, cron and syslogd, and
-// two accounts: root and an administrator called ada.
+// NewFake returns a fake system with sshd, ntpd, cron and syslogd; two
+// accounts, root and an administrator called ada; and wired and Wi-Fi
+// networking.
 func NewFake() *Fake {
+	rc := map[string]string{"hostname": "untitled", "syslogd_enable": "YES", "cron_enable": "YES"}
+	for k, v := range fakeRC {
+		rc[k] = v
+	}
 	return &Fake{
-		rc:       map[string]string{"hostname": "untitled", "syslogd_enable": "YES", "cron_enable": "YES"},
+		rc:       rc,
 		hostname: "untitled",
 		rcvars: map[string]string{
 			"sshd": "sshd_enable", "ntpd": "ntpd_enable",
@@ -37,6 +43,7 @@ func NewFake() *Fake {
 		running:   map[string]bool{"cron": true, "syslogd": true},
 		snapshots: map[string]Snapshot{},
 		acct:      newFakeAccounts(),
+		net:       newFakeNet(),
 		Fail:      map[string]error{},
 		now:       time.Now,
 	}

@@ -28,6 +28,11 @@ func Effects(sys system.System) effect.Set {
 		KindMember:   memberHandler{sys},
 		KindPassword: passwordHandler{sys},
 		KindHome:     homeHandler{sys},
+
+		KindIPv4:      ipv4Handler{sys},
+		KindDNS:       dnsHandler{sys},
+		KindWifiNet:   wifiNetHandler{sys},
+		KindWifiPower: wifiPowerHandler{sys},
 	}
 }
 

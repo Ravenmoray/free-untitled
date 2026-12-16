@@ -162,6 +162,10 @@ FreeBSD offers no event source.
 - **Service API transport.** Proposal: JSON over a UNIX socket, described
   by the command registry, with a D-Bus bridge for desktop apps that
   expect D-Bus.
+- **Who may change Wi-Fi.** A Mac lets anyone signed in join networks
+  and turn Wi-Fi on and off.  Here, for now, it needs an administrator,
+  because the services can't yet tell the person at the computer from
+  someone logged in remotely.  Revisit once the desktop session exists.
 - **Supported hardware list.** Wi-Fi, graphics, sleep and Bluetooth
   support on FreeBSD varies by model, so pick reference laptops early
   and test on them.

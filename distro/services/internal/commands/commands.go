@@ -20,6 +20,8 @@ func All(sys system.System) []*core.Command {
 	out = append(out, serviceCommands(sys)...)
 	out = append(out, snapshotCommands(sys)...)
 	out = append(out, userCommands(sys)...)
+	out = append(out, networkCommands(sys)...)
+	out = append(out, wifiCommands(sys)...)
 	return out
 }
 

@@ -27,6 +27,13 @@ type Host struct {
 	// Stash keeps what a deleted account needs to be restored: its
 	// crontab, mail and password hash.  Only root may read it.
 	Stash string
+	// ResolvConf is generated from ResolvconfConf by resolvconf(8).
+	ResolvConf, ResolvconfConf string
+	// WPAConf is wpa_supplicant's list of known Wi-Fi networks.
+	WPAConf string
+	// WifiState keeps forgotten Wi-Fi passwords, so forgetting a
+	// network can be undone, and the key that fingerprints them.
+	WifiState string
 }
 
 // NewHost returns the running system.
@@ -38,6 +45,11 @@ func NewHost() *Host {
 		CronTabs: "/var/cron/tabs",
 		MailDir:  "/var/mail",
 		Stash:    "/var/db/utd/accounts",
+
+		ResolvConf:     "/etc/resolv.conf",
+		ResolvconfConf: "/etc/resolvconf.conf",
+		WPAConf:        "/etc/wpa_supplicant.conf",
+		WifiState:      "/var/db/utd/wifi",
 	}
 }
 
@@ -78,10 +90,12 @@ func exitCode(err error) int {
 	return -1
 }
 
-func (h *Host) RCGet(name string) (string, bool, error) {
+// sysrcGet, sysrcSet and sysrcUnset edit a variable in a shell-style
+// configuration file such as rc.conf.
+func sysrcGet(file, name string) (string, bool, error) {
 	// sysrc -n prints the value; it exits 1 when the variable is not set
 	// in the file, and -q keeps that quiet.
-	out, err := run("sysrc", "-f", h.RCConf, "-n", "-q", "--", name)
+	out, err := run("sysrc", "-f", file, "-n", "-q", "--", name)
 	if err != nil {
 		if exitCode(err) == 1 {
 			return "", false, nil
@@ -91,15 +105,19 @@ func (h *Host) RCGet(name string) (string, bool, error) {
 	return strings.TrimSuffix(out, "\n"), true, nil
 }
 
-func (h *Host) RCSet(name, value string) error {
-	_, err := run("sysrc", "-f", h.RCConf, "--", name+"="+value)
+func sysrcSet(file, name, value string) error {
+	_, err := run("sysrc", "-f", file, "--", name+"="+value)
 	return err
 }
 
-func (h *Host) RCUnset(name string) error {
-	_, err := run("sysrc", "-f", h.RCConf, "-x", "--", name)
+func sysrcUnset(file, name string) error {
+	_, err := run("sysrc", "-f", file, "-x", "--", name)
 	return err
 }
+
+func (h *Host) RCGet(name string) (string, bool, error) { return sysrcGet(h.RCConf, name) }
+func (h *Host) RCSet(name, value string) error          { return sysrcSet(h.RCConf, name, value) }
+func (h *Host) RCUnset(name string) error               { return sysrcUnset(h.RCConf, name) }
 
 func (h *Host) Hostname() (string, error) {
 	return os.Hostname()

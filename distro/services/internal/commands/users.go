@@ -485,7 +485,7 @@ func userCommands(sys system.System) []*core.Command {
 
 				attrs := userAttrs{UID: uid, GID: gid, FullName: full, Home: home, Shell: defaultShell}
 				intents := []core.Intent{{Kind: KindUser, Target: name, To: attrs.state()}}
-				done := "Created the account " + name
+				done, note := "Created the account "+name, ""
 				if a.Bool("admin") {
 					intents = append(intents, core.Intent{Kind: KindMember, Target: memberTarget(system.AdminGroup, name), To: effect.Is("")})
 					done += " as an administrator"
@@ -497,11 +497,12 @@ func userCommands(sys system.System) []*core.Command {
 					// Secrets go last; see core.Engine.commit.
 					intents = append(intents, core.Intent{Kind: KindPassword, Target: name, To: newPassword, Secret: pw})
 				} else {
-					done += fmt.Sprintf(". It can't sign in until it has a password: %s user set-password %s", core.CLIName, name)
+					note = fmt.Sprintf("It can't sign in until it has a password: %s user set-password %s", core.CLIName, name)
 				}
 				return &core.Plan{
 					Intents: intents,
 					Done:    done,
+					Note:    note,
 					Data:    map[string]any{"name": name, "uid": uid, "home": home},
 				}, nil
 			},

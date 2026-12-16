@@ -68,8 +68,12 @@ type Plan struct {
 	// Tier raises the permission needed above the command's own, for
 	// example when enabling a remote-access service.
 	Tier registry.Tier
-	// Done describes the change once made, such as "Enabled sshd".
+	// Done describes the change once made, such as "Enabled sshd".  It
+	// is also the change's summary in history.
 	Done string
+	// Note is shown after Done when the change is made, but not kept in
+	// history: a hint about what to do next, for example.
+	Note string
 	// Unchanged is the message when nothing needs to change.
 	Unchanged string
 	Data      any
@@ -321,6 +325,9 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 	}
 
 	text := plan.Done + "."
+	if plan.Note != "" {
+		text += "\n" + plan.Note
+	}
 	if !undoable {
 		text += fmt.Sprintf("\nChange %d. It can't be undone.", change.ID)
 	} else {

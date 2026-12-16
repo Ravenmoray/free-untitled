@@ -19,6 +19,8 @@ ut history
 ut undo 1
 ut snapshot create "Before trying the beta"
 ut user add ada --full-name "Ada Lovelace" --admin --password
+ut wifi join "Home" --password
+ut network set-dns 9.9.9.9,149.112.112.112
 ut watch                             # changes as they happen
 ```
 
@@ -41,6 +43,8 @@ salted hash so undo can tell whether the password changed since.
 | service | `list`, `status`, `enable`, `disable`, `start`, `stop` |
 | snapshot | `list`, `create`, `delete` |
 | user | `list`, `show`, `add`, `delete`, `set-password`, `grant-admin`, `revoke-admin`, `set-full-name`, `set-shell` |
+| network | `list`, `show`, `use-dhcp`, `set-address`, `set-dns`, `use-automatic-dns` |
+| wifi | `status`, `scan`, `known`, `join`, `forget`, `on`, `off` |
 | (built in) | `history`, `undo` |
 
 ### Accounts
@@ -68,6 +72,38 @@ use su(1).
 - People can change their own full name and shell.  Everything else is
   security-sensitive.  Changing your own password still goes through
   passwd(1) for now, since it has to check the old one.
+
+### Network and Wi-Fi
+
+Settings live where FreeBSD keeps them, so they survive a restart and
+can still be edited by hand: `ifconfig_IF` and `defaultrouter` in
+rc.conf, `/etc/resolvconf.conf` for DNS, and `/etc/wpa_supplicant.conf`
+for known Wi-Fi networks.
+
+- **Changing an address** stops the interface with its old settings
+  (so dhclient stops if it was running), writes the new ones and starts
+  it again with `service netif`.  The rest of `ifconfig_IF` (WPA,
+  NOAUTO, mtu and so on) is kept.  rc only adds the default route for
+  the whole system, so a manual router is set with route(8).  If
+  anything fails, the old settings are put back.  Changing the
+  connection you're logged in over, by SSH for example, drops you.
+- **Manual DNS servers replace the network's**, as on a Mac:
+  `name_servers` lists them and `allow_keys` shuts out what DHCP
+  provides, including its search domains.
+- **Wi-Fi off stays off** after a restart: `NOAUTO` goes into
+  `ifconfig_wlan0`.  `wifi on` sets Wi-Fi up the way the installer does
+  if it never was.
+- **Joining** a network makes it the preferred one (the highest
+  priority); wpa_supplicant moves to it when it's in range.  Forgetting
+  a network, or giving it a new password, keeps the old password in
+  `/var/db/utd/wifi` (root only), so both can be undone.  History holds
+  a fingerprint made with a per-machine key instead of the password, so
+  it can't be used to guess it.
+- Enterprise (WPA-EAP) and WEP networks are listed but left alone: they
+  are still set up by hand.
+- Network and Wi-Fi changes need administrator approval for now.  A Mac
+  lets anyone signed in join Wi-Fi; see the open questions in
+  [DESIGN.md](../DESIGN.md).
 
 ## How a change works
 

@@ -38,6 +38,7 @@ type System interface {
 	Info() (Info, error)
 
 	Users
+	Network
 }
 
 // Users is the part of System that manages login accounts.
