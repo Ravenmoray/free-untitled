@@ -73,11 +73,13 @@ FreeBSD host (see the roadmap).
 
 ## Staying current with FreeBSD
 
-`releng/15.2` receives security and errata fixes only.  To pick them up:
+`releng/15.2` receives security and errata fixes only.  GitHub forks don't
+follow FreeBSD on their own, so fetch from FreeBSD directly:
 
 ```sh
-git fetch origin releng/15.2
-git merge origin/releng/15.2
+git remote add upstream https://github.com/freebsd/freebsd-src  # once
+git fetch upstream releng/15.2
+git merge upstream/releng/15.2
 ```
 
 When FreeBSD 15.3 is released, merge its `releng/15.3` branch the same
