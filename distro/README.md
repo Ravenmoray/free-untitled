@@ -1,0 +1,98 @@
+# Untitled: a Mac-style desktop built on FreeBSD
+
+"Untitled" is a placeholder name (see [Renaming](#renaming)).
+
+This branch, `distro/main`, is a fork of FreeBSD's `releng/15.2` branch.
+It aims to be a desktop operating system that works the way a Mac does —
+a global menu bar, a dock, a file manager at the centre, drag-to-install
+applications and few settings to manage — for amd64 and arm64 computers.
+
+## Design rules
+
+- **Mac-like in how it works, original in how it looks.** Do not use
+  Apple's names, logos, icons, fonts, wallpapers, sounds or other artwork,
+  and do not copy their look pixel for pixel.  Apple's fonts are licensed
+  only for Apple platforms.  Use open fonts and icon sets, or make new ones.
+- **FreeBSD underneath.** `uname` still says FreeBSD, and binary packages
+  from pkg.FreeBSD.org must keep working.  The distribution's name shows
+  up in user-facing places only.
+- **Small, reviewable changes to FreeBSD's own files.** Put new material
+  under `distro/` and keep the hooks in FreeBSD's files short, so updates
+  from FreeBSD merge cleanly.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `distro/distro.conf` | Name, version and links.  Installed as `/etc/defaults/distro.conf`. |
+| `distro/src.conf` | Build options for the base system, see src.conf(5). |
+| `distro/build.sh` | Builds world and kernel on FreeBSD or Linux. |
+| `distro/brand.sh` | Regenerates `distro/branding/` from `distro.conf`. |
+| `distro/branding/` | Generated boot menu lettering and login message. |
+
+FreeBSD files changed for branding: `stand/lua/Makefile`,
+`stand/defaults/loader.conf`, `release/Makefile`, `libexec/rc/Makefile`,
+`libexec/rc/rc.d/os-release`, `usr.bin/login/Makefile`,
+`usr.sbin/bsdinstall/include/Makefile` and
+`usr.sbin/bsdconfig/share/common.subr`.
+
+## Building
+
+On FreeBSD:
+
+```sh
+distro/build.sh buildworld buildkernel
+distro/build.sh -a arm64 buildworld buildkernel
+```
+
+On Linux (tested on Ubuntu 24.04), install the toolchain first:
+
+```sh
+apt-get install clang-18 lld-18 bmake libarchive-dev flex m4 time ccache
+distro/build.sh buildworld buildkernel
+```
+
+Build output goes to `../obj` next to the source, or to `$OBJDIR`.
+A Linux host can build world and kernel.  Making install images that
+contain packages, and building packages with poudriere, still need a
+FreeBSD host (see the roadmap).
+
+## Renaming
+
+1. Edit `distro/distro.conf`.
+2. Run `distro/brand.sh` (needs `figlet`).
+3. Commit the changed files under `distro/` and rebuild.
+
+## Staying current with FreeBSD
+
+`releng/15.2` receives security and errata fixes only.  To pick them up:
+
+```sh
+git fetch origin releng/15.2
+git merge origin/releng/15.2
+```
+
+When FreeBSD 15.3 is released, merge its `releng/15.3` branch the same
+way, or rebase `distro/main` onto it.
+
+## Roadmap
+
+1. **Base builds and is branded** — world and kernel build from this
+   branch; the boot menu, login message, os-release and installer use
+   the distribution's name.  *(In progress.)*
+2. **Bootable test image** — an amd64 memory-stick image that boots in
+   QEMU and shows the branding.
+3. **FreeBSD build host and CI** — a FreeBSD machine or VM-based CI job
+   that builds amd64 and arm64 images on every push, since packaging and
+   image steps need FreeBSD.
+4. **Desktop prototype** — a live image that boots straight into a
+   graphical session with a global menu bar, a dock and a file manager.
+   First step: evaluate existing open-source Qt components built for
+   FreeBSD (for example those from the helloSystem project, after checking
+   their licences) against building a new shell.
+5. **Installer and first run** — a graphical installer and a first-run
+   assistant (language, keyboard, user account, network) instead of
+   bsdinstall's text screens.
+6. **Updates** — our own pkgbase repository for the base system and a
+   package repository for desktop components, with one-click updates.
+7. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
