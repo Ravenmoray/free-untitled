@@ -1,0 +1,39 @@
+#!/bin/sh
+#
+# PROVIDE: utd
+# REQUIRE: LOGIN FILESYSTEMS
+# KEYWORD: shutdown
+#
+# Add these lines to /etc/rc.conf to start the system services:
+#
+# utd_enable="YES"
+# utd_agent_users=""            # accounts the AI agent runs as, comma-separated
+# utd_agent_needs_approval=""   # areas where the agent always needs approval
+# utd_flags=""                  # more flags for utd
+
+. /etc/rc.subr
+
+name="utd"
+desc="System services for the command line, desktop and AI agent"
+rcvar="utd_enable"
+
+load_rc_config $name
+
+: ${utd_enable:="NO"}
+: ${utd_agent_users:=""}
+: ${utd_agent_needs_approval:=""}
+: ${utd_flags:=""}
+
+pidfile="/var/run/${name}.pid"
+procname="/usr/local/sbin/${name}"
+command="/usr/sbin/daemon"
+command_args="-r -S -T ${name} -p ${pidfile} ${procname}"
+if [ -n "${utd_agent_users}" ]; then
+	command_args="${command_args} -agent-users ${utd_agent_users}"
+fi
+if [ -n "${utd_agent_needs_approval}" ]; then
+	command_args="${command_args} -agent-needs-approval ${utd_agent_needs_approval}"
+fi
+command_args="${command_args} ${utd_flags}"
+
+run_rc_command "$1"

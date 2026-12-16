@@ -1,0 +1,250 @@
+package system
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Host is a real FreeBSD system, driven through its standard tools so
+// that changes behave exactly as if an administrator made them by hand.
+type Host struct {
+	// RCConf is the file rc variables are read from and written to.
+	RCConf string
+}
+
+// NewHost returns the running system.
+func NewHost() *Host {
+	return &Host{RCConf: "/etc/rc.conf"}
+}
+
+// run runs a command and returns its standard output.  On failure the
+// error includes what the command printed on standard error.
+func run(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return stdout.String(), &CommandError{Command: name, Err: err, Message: msg}
+	}
+	return stdout.String(), nil
+}
+
+// CommandError is a failed system command.
+type CommandError struct {
+	Command string
+	Err     error
+	Message string
+}
+
+func (e *CommandError) Error() string { return e.Command + ": " + e.Message }
+func (e *CommandError) Unwrap() error { return e.Err }
+
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
+}
+
+func (h *Host) RCGet(name string) (string, bool, error) {
+	// sysrc -n prints the value; it exits 1 when the variable is not set
+	// in the file, and -q keeps that quiet.
+	out, err := run("sysrc", "-f", h.RCConf, "-n", "-q", "--", name)
+	if err != nil {
+		if exitCode(err) == 1 {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return strings.TrimSuffix(out, "\n"), true, nil
+}
+
+func (h *Host) RCSet(name, value string) error {
+	_, err := run("sysrc", "-f", h.RCConf, "--", name+"="+value)
+	return err
+}
+
+func (h *Host) RCUnset(name string) error {
+	_, err := run("sysrc", "-f", h.RCConf, "-x", "--", name)
+	return err
+}
+
+func (h *Host) Hostname() (string, error) {
+	return os.Hostname()
+}
+
+func (h *Host) SetHostname(name string) error {
+	_, err := run("hostname", name)
+	return err
+}
+
+func (h *Host) Services() ([]string, error) {
+	out, err := run("service", "-l")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, f := range strings.Fields(out) {
+		names = append(names, f)
+	}
+	return names, nil
+}
+
+var rcvarLine = regexp.MustCompile(`^([A-Za-z0-9_]+)=`)
+
+func (h *Host) ServiceRCVar(name string) (string, error) {
+	// "service NAME rcvar" prints, for example:
+	//   # sshd
+	//   #
+	//   sshd_enable="NO"
+	//   #   (default: "")
+	out, err := run("service", name, "rcvar")
+	if err != nil {
+		return "", err
+	}
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		if m := rcvarLine.FindStringSubmatch(sc.Text()); m != nil {
+			return m[1], nil
+		}
+	}
+	return "", nil
+}
+
+func (h *Host) ServiceRunning(name string) (bool, error) {
+	// "onestatus" works whether or not the service is enabled.  It exits
+	// 0 when the service is running and 1 when it isn't.
+	_, err := run("service", name, "onestatus")
+	if err == nil {
+		return true, nil
+	}
+	if exitCode(err) == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+func (h *Host) StartService(name string) error {
+	_, err := run("service", name, "onestart")
+	return err
+}
+
+func (h *Host) StopService(name string) error {
+	_, err := run("service", name, "onestop")
+	return err
+}
+
+func (h *Host) DatasetFor(path string) (string, error) {
+	out, err := run("zfs", "list", "-H", "-o", "name", path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// labelProperty is the ZFS user property that holds a snapshot's label.
+const labelProperty = "ut:label"
+
+func (h *Host) Snapshots(dataset string) ([]Snapshot, error) {
+	out, err := run("zfs", "list", "-H", "-p", "-t", "snapshot", "-d", "1",
+		"-s", "creation", "-o", "name,creation,used,"+labelProperty, dataset)
+	if err != nil {
+		return nil, err
+	}
+	var snaps []Snapshot
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 4 {
+			continue
+		}
+		created, _ := strconv.ParseInt(f[1], 10, 64)
+		used, _ := strconv.ParseInt(f[2], 10, 64)
+		label := f[3]
+		if label == "-" {
+			label = ""
+		}
+		snaps = append(snaps, Snapshot{Name: f[0], Label: label, Created: time.Unix(created, 0).UTC(), Used: used})
+	}
+	return snaps, nil
+}
+
+func (h *Host) CreateSnapshot(name, label string) error {
+	args := []string{"snapshot", "-r"}
+	if label != "" {
+		args = append(args, "-o", labelProperty+"="+label)
+	}
+	_, err := run("zfs", append(args, name)...)
+	return err
+}
+
+func (h *Host) DestroySnapshot(name string) error {
+	if !strings.Contains(name, "@") {
+		// Never let a bad name destroy a dataset instead.
+		return fmt.Errorf("%q is not a snapshot name", name)
+	}
+	_, err := run("zfs", "destroy", "-r", name)
+	return err
+}
+
+func (h *Host) Info() (Info, error) {
+	var info Info
+	for _, path := range []string{"/var/run/os-release", "/etc/os-release"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		vars := parseOSRelease(b)
+		info.Name, info.Version = vars["PRETTY_NAME"], vars["VERSION_ID"]
+		break
+	}
+	if v, err := run("freebsd-version", "-u"); err == nil {
+		info.FreeBSDVersion = strings.TrimSpace(v)
+	}
+	if v, err := run("uname", "-r"); err == nil {
+		info.Kernel = strings.TrimSpace(v)
+	}
+	if v, err := run("uname", "-m"); err == nil {
+		info.Machine = strings.TrimSpace(v)
+	}
+	info.Hostname, _ = os.Hostname()
+	// kern.boottime reads like "{ sec = 1734380000, usec = 0 } Mon ..."
+	if v, err := run("sysctl", "-n", "kern.boottime"); err == nil {
+		if m := regexp.MustCompile(`sec = (\d+)`).FindStringSubmatch(v); m != nil {
+			sec, _ := strconv.ParseInt(m[1], 10, 64)
+			info.Uptime = time.Since(time.Unix(sec, 0)).Truncate(time.Second)
+		}
+	}
+	return info, nil
+}
+
+func parseOSRelease(b []byte) map[string]string {
+	vars := map[string]string{}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		k, v, ok := strings.Cut(sc.Text(), "=")
+		if !ok || strings.HasPrefix(k, "#") {
+			continue
+		}
+		if uq, err := strconv.Unquote(v); err == nil {
+			v = uq
+		}
+		vars[k] = v
+	}
+	return vars
+}

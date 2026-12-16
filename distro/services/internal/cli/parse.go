@@ -1,0 +1,235 @@
+// Package cli turns a command line into a request, using the command
+// registry fetched from the daemon, and formats help.
+package cli
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/registry"
+)
+
+// Options are the flags every command accepts.
+type Options struct {
+	JSON    bool   // print structured output
+	DryRun  bool   // show what would change
+	Confirm bool   // accept that a change can't be undone
+	Reason  string // recorded in history
+	Socket  string // daemon socket, for testing
+	Help    bool   // -h or --help
+}
+
+// SplitOptions removes the global flags from args.
+func SplitOptions(args []string) (Options, []string, error) {
+	var o Options
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, value, hasValue := strings.Cut(a, "=")
+		needValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s needs a value", name)
+			}
+			i++
+			return args[i], nil
+		}
+		var err error
+		switch name {
+		case "--json":
+			o.JSON = true
+		case "--dry-run", "-n":
+			o.DryRun = true
+		case "--confirm":
+			o.Confirm = true
+		case "-h", "--help":
+			o.Help = true
+		case "--reason":
+			o.Reason, err = needValue()
+		case "--socket":
+			o.Socket, err = needValue()
+		case "--":
+			rest = append(rest, args[i+1:]...)
+			return o, rest, nil
+		default:
+			rest = append(rest, a)
+		}
+		if err != nil {
+			return o, nil, err
+		}
+	}
+	return o, rest, nil
+}
+
+// Match finds the command named by the start of words: the longest spec
+// whose words are a prefix of them.  It returns the spec and the words
+// left over.
+func Match(specs []registry.Spec, words []string) (registry.Spec, []string, bool) {
+	best, bestLen := registry.Spec{}, 0
+	for _, s := range specs {
+		w := s.Words()
+		if len(w) > len(words) || len(w) <= bestLen {
+			continue
+		}
+		match := true
+		for i := range w {
+			if words[i] != w[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			best, bestLen = s, len(w)
+		}
+	}
+	return best, words[bestLen:], bestLen > 0
+}
+
+// ParseArgs reads a command's arguments: positional ones in order, the
+// others as --name value, --name=value, or --name alone for booleans.
+func ParseArgs(spec registry.Spec, rest []string) (map[string]string, error) {
+	args := map[string]string{}
+	positionals := spec.Positionals()
+	next := 0
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		if strings.HasPrefix(tok, "--") && len(tok) > 2 {
+			name, value, hasValue := strings.Cut(tok[2:], "=")
+			a, ok := spec.Arg(name)
+			if !ok {
+				return nil, fmt.Errorf("%s has no option --%s", spec.Name, name)
+			}
+			if !hasValue {
+				if a.Kind == registry.Bool {
+					value = "true"
+				} else if i+1 < len(rest) {
+					i++
+					value = rest[i]
+				} else {
+					return nil, fmt.Errorf("--%s needs a value", name)
+				}
+			}
+			args[name] = value
+			continue
+		}
+		if next >= len(positionals) {
+			return nil, fmt.Errorf("%s doesn't take %q", spec.Name, tok)
+		}
+		args[positionals[next].Name] = tok
+		next++
+	}
+	return args, nil
+}
+
+// Usage is a command's one-line synopsis, such as
+// "service enable NAME".
+func Usage(cli string, s registry.Spec) string {
+	parts := []string{cli, s.Name}
+	for _, a := range s.Args {
+		if a.Positional {
+			p := strings.ToUpper(a.Name)
+			if !a.Required {
+				p = "[" + p + "]"
+			}
+			parts = append(parts, p)
+		}
+	}
+	for _, a := range s.Args {
+		if a.Positional {
+			continue
+		}
+		opt := "--" + a.Name
+		if a.Kind != registry.Bool {
+			opt += " " + strings.ToUpper(a.Name)
+		}
+		if !a.Required {
+			opt = "[" + opt + "]"
+		}
+		parts = append(parts, opt)
+	}
+	return strings.Join(parts, " ")
+}
+
+// Overview lists commands grouped by area, optionally for one area.
+func Overview(cli string, specs []registry.Spec, area string) string {
+	byArea := map[string][]registry.Spec{}
+	for _, s := range specs {
+		if area == "" || s.Area() == area {
+			byArea[s.Area()] = append(byArea[s.Area()], s)
+		}
+	}
+	areas := make([]string, 0, len(byArea))
+	for a := range byArea {
+		areas = append(areas, a)
+	}
+	sort.Strings(areas)
+
+	var b strings.Builder
+	if area == "" {
+		fmt.Fprintf(&b, "Usage: %s COMMAND [ARGUMENTS] [--dry-run] [--json] [--reason TEXT]\n", cli)
+	}
+	const maxWidth = 40
+	width := 0
+	for _, list := range byArea {
+		for _, s := range list {
+			if n := len(Usage(cli, s)) - len(cli) - 1; n > width && n <= maxWidth {
+				width = n
+			}
+		}
+	}
+	for _, a := range areas {
+		b.WriteString("\n")
+		for _, s := range byArea[a] {
+			usage := strings.TrimPrefix(Usage(cli, s), cli+" ")
+			if len(usage) > width {
+				fmt.Fprintf(&b, "  %s\n  %-*s %s\n", usage, width, "", s.Summary)
+			} else {
+				fmt.Fprintf(&b, "  %-*s %s\n", width, usage, s.Summary)
+			}
+		}
+	}
+	if area == "" {
+		fmt.Fprintf(&b, "\nRun '%s help COMMAND' for details, or '%s help --json' for all of them as data.\n", cli, cli)
+		b.WriteString("Changes can be previewed with --dry-run and reversed with undo.\n")
+	}
+	return b.String()
+}
+
+// Detail describes one command fully.
+func Detail(cli string, s registry.Spec) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Usage: %s\n\n%s.\n", Usage(cli, s), s.Summary)
+	if len(s.Args) > 0 {
+		b.WriteString("\n")
+		for _, a := range s.Args {
+			name := strings.ToUpper(a.Name)
+			if !a.Positional {
+				name = "--" + a.Name
+			}
+			help := a.Help
+			if a.Default != "" {
+				help += fmt.Sprintf(" (default: %s)", a.Default)
+			}
+			fmt.Fprintf(&b, "  %-14s %s\n", name, help)
+		}
+	}
+	b.WriteString("\n")
+	switch {
+	case !s.Changes:
+		b.WriteString("Only reads; changes nothing.\n")
+	case s.Irreversible:
+		b.WriteString("Can't be undone, so it asks for --confirm.\n")
+	default:
+		fmt.Fprintf(&b, "Can be previewed with --dry-run and reversed with '%s undo'.\n", cli)
+	}
+	switch s.Tier {
+	case registry.TierSystem:
+		b.WriteString("Needs administrator approval.\n")
+	case registry.TierSecurity:
+		b.WriteString("Security-sensitive: needs administrator approval every time.\n")
+	}
+	return b.String()
+}

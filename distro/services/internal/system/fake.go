@@ -1,0 +1,196 @@
+package system
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Fake is an in-memory system for tests and demonstrations.  It behaves
+// like a small FreeBSD machine with a few services and a ZFS pool.
+type Fake struct {
+	mu        sync.Mutex
+	rc        map[string]string
+	hostname  string
+	rcvars    map[string]string // service -> enable variable
+	running   map[string]bool
+	snapshots map[string]Snapshot
+	// Fail makes the named operation fail, to test rollback.
+	Fail map[string]error
+	now  func() time.Time
+}
+
+// NewFake returns a fake system with sshd, ntpd, cron and syslogd.
+func NewFake() *Fake {
+	return &Fake{
+		rc:       map[string]string{"hostname": "untitled", "syslogd_enable": "YES", "cron_enable": "YES"},
+		hostname: "untitled",
+		rcvars: map[string]string{
+			"sshd": "sshd_enable", "ntpd": "ntpd_enable",
+			"cron": "cron_enable", "syslogd": "syslogd_enable",
+			"motd": "update_motd",
+		},
+		running:   map[string]bool{"cron": true, "syslogd": true},
+		snapshots: map[string]Snapshot{},
+		Fail:      map[string]error{},
+		now:       time.Now,
+	}
+}
+
+func (f *Fake) fail(op, target string) error {
+	if err, ok := f.Fail[op+" "+target]; ok {
+		return err
+	}
+	return f.Fail[op]
+}
+
+func (f *Fake) RCGet(name string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.rc[name]
+	return v, ok, nil
+}
+
+func (f *Fake) RCSet(name, value string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("rcset", name); err != nil {
+		return err
+	}
+	f.rc[name] = value
+	return nil
+}
+
+func (f *Fake) RCUnset(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("rcunset", name); err != nil {
+		return err
+	}
+	delete(f.rc, name)
+	return nil
+}
+
+func (f *Fake) Hostname() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hostname, nil
+}
+
+func (f *Fake) SetHostname(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("hostname", name); err != nil {
+		return err
+	}
+	f.hostname = name
+	return nil
+}
+
+func (f *Fake) Services() ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for n := range f.rcvars {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (f *Fake) ServiceRCVar(name string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.rcvars[name]
+	if !ok {
+		return "", fmt.Errorf("service: %s does not exist", name)
+	}
+	return v, nil
+}
+
+func (f *Fake) ServiceRunning(name string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.running[name], nil
+}
+
+func (f *Fake) StartService(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("start", name); err != nil {
+		return err
+	}
+	f.running[name] = true
+	return nil
+}
+
+func (f *Fake) StopService(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("stop", name); err != nil {
+		return err
+	}
+	f.running[name] = false
+	return nil
+}
+
+func (f *Fake) DatasetFor(path string) (string, error) {
+	if path == "/home" || strings.HasPrefix(path, "/home/") {
+		return "zroot/home", nil
+	}
+	return "zroot/ROOT/default", nil
+}
+
+func (f *Fake) Snapshots(dataset string) ([]Snapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Snapshot
+	for name, s := range f.snapshots {
+		if strings.HasPrefix(name, dataset+"@") {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (f *Fake) CreateSnapshot(name, label string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("snapshot", name); err != nil {
+		return err
+	}
+	if _, ok := f.snapshots[name]; ok {
+		return fmt.Errorf("zfs: snapshot %s already exists", name)
+	}
+	f.snapshots[name] = Snapshot{Name: name, Label: label, Created: f.now().UTC().Truncate(time.Second)}
+	return nil
+}
+
+func (f *Fake) DestroySnapshot(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("destroy", name); err != nil {
+		return err
+	}
+	if _, ok := f.snapshots[name]; !ok {
+		return fmt.Errorf("zfs: could not find snapshot %s", name)
+	}
+	delete(f.snapshots, name)
+	return nil
+}
+
+func (f *Fake) Info() (Info, error) {
+	host, _ := f.Hostname()
+	return Info{
+		Name:           "Untitled 0.1 (FreeBSD 15.2-RELEASE)",
+		Version:        "0.1",
+		FreeBSDVersion: "15.2-RELEASE",
+		Kernel:         "15.2-RELEASE",
+		Hostname:       host,
+		Machine:        "amd64",
+		Uptime:         42 * time.Minute,
+	}, nil
+}
