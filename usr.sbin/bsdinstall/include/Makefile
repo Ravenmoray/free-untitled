@@ -1,3 +1,6 @@
+.if !defined(OSNAME) && exists(${SRCTOP}/distro/distro.conf)
+OSNAME!=	. ${SRCTOP}/distro/distro.conf; echo "$$DISTRO_NAME"
+.endif
 OSNAME?=	FreeBSD
 GENHDRS=	opt_osname.h
 SRCS+=		${GENHDRS}

@@ -1,0 +1,9 @@
+
+Welcome to Untitled 0.1!
+
+Untitled is built on FreeBSD.  Show the versions installed with:
+    freebsd-version ; uname -a
+The FreeBSD Handbook applies to most of the system:
+    https://docs.FreeBSD.org/en/books/handbook/
+
+To change this login announcement, see motd(5).

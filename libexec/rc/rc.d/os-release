@@ -18,31 +18,58 @@ stop_cmd=":"
 
 osrelease_start()
 {
-	local _version _version_id
+	local _version _version_id _name _id _pretty
 
 	startmsg -n "Updating ${osrelease_file} "
 	_version=$(freebsd-version -u)
 	_version_id=${_version%%[^0-9.]*}
 	t=$(mktemp -t os-release)
-	cat > "$t" <<-__EOF__
-		NAME=FreeBSD
-		VERSION="$_version"
-		VERSION_ID="$_version_id"
-		ID=freebsd
-		ANSI_COLOR="0;31"
-		PRETTY_NAME="FreeBSD $_version"
-		CPE_NAME="cpe:/o:freebsd:freebsd:$_version_id"
-		HOME_URL="https://FreeBSD.org/"
-		BUG_REPORT_URL="https://bugs.FreeBSD.org/"
+
+	# A distribution built on FreeBSD describes itself in
+	# /etc/defaults/distro.conf; FreeBSD stays as the base it is like.
+	if [ -r /etc/defaults/distro.conf ]; then
+		. /etc/defaults/distro.conf
+	fi
+	if [ -n "${DISTRO_NAME}" ]; then
+		_name="${DISTRO_NAME}"
+		_id="${DISTRO_ID:-$(echo "${DISTRO_NAME}" | tr -cd '[:alnum:]._-' | tr '[:upper:]' '[:lower:]')}"
+		_pretty="${DISTRO_NAME} ${DISTRO_VERSION} (FreeBSD ${_version})"
+		cat > "$t" <<-__EOF__
+			NAME="${_name}"
+			VERSION="${DISTRO_VERSION} (FreeBSD ${_version})"
+			VERSION_ID="${DISTRO_VERSION}"
+			ID=${_id}
+			ID_LIKE=freebsd
+			PRETTY_NAME="${_pretty}"
 __EOF__
+		for _field in HOME_URL:DISTRO_HOME_URL \
+		    SUPPORT_URL:DISTRO_SUPPORT_URL \
+		    BUG_REPORT_URL:DISTRO_BUG_REPORT_URL; do
+			eval _value=\"\${${_field#*:}}\"
+			if [ -n "${_value}" ]; then
+				echo "${_field%%:*}=\"${_value}\"" >> "$t"
+			fi
+		done
+	else
+		cat > "$t" <<-__EOF__
+			NAME=FreeBSD
+			VERSION="$_version"
+			VERSION_ID="$_version_id"
+			ID=freebsd
+			ANSI_COLOR="0;31"
+			PRETTY_NAME="FreeBSD $_version"
+			CPE_NAME="cpe:/o:freebsd:freebsd:$_version_id"
+			HOME_URL="${osrelease_home_url}"
+			DOCUMENTATION_URL="${osrelease_documentation_url}"
+			SUPPORT_URL="${osrelease_support_url}"
+			BUG_REPORT_URL="${osrelease_bug_report_url}"
+__EOF__
+	fi
 	install -C -o root -g wheel -m ${osrelease_perms} "$t" "${osrelease_file}"
 	rm -f "$t"
 	startmsg 'done.'
 }
 
-load_rc_config $name
-
-# doesn't make sense to run in a svcj: config setting
 osrelease_svcj="NO"
 
 run_rc_command "$1"

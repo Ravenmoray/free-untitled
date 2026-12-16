@@ -3,7 +3,7 @@
 
 PACKAGE=	runtime
 
-CONFS=	fbtab login.conf motd.template login.access
+CONFS=	fbtab login.conf ${SRCTOP}/distro/branding/motd.template login.access
 PROG=	login
 SRCS=	login.c login_fbtab.c
 CFLAGS+=-DLOGALL

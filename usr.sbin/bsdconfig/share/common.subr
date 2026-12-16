@@ -36,10 +36,15 @@ if [ ! "$_COMMON_SUBR" ]; then _COMMON_SUBR=1
 : ${TERMINAL_STDERR_PASSTHRU:=4}
 
 #
-# Default OSNAME shown in the installer
+# Default OSNAME shown in the installer, and the name of the EFI boot
+# entry it creates.  A distribution built on FreeBSD sets DISTRO_NAME in
+# /etc/defaults/distro.conf.
 #
+if [ -r /etc/defaults/distro.conf ]; then
+	: ${OSNAME:=$( . /etc/defaults/distro.conf; echo "$DISTRO_NAME" )}
+fi
 : ${OSNAME:=FreeBSD}
-: ${EFI_LABEL_NAME:=FreeBSD}
+: ${EFI_LABEL_NAME:=$OSNAME}
 
 ############################################################ GLOBALS
 
