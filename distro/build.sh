@@ -9,13 +9,13 @@
 # Environment:
 #   OBJDIR        Where build output goes (default: ../obj next to the source)
 #   LLVM_BINDIR   Linux only: host and cross toolchain
-#                 (default: /usr/lib/llvm-20/bin)
+#                 (default: /usr/lib/llvm-21/bin)
 #
-# On Linux this needs clang and lld 19 or newer (FreeBSD 15.2's libc++ is
-# from LLVM 21 and refuses older compilers), bmake, libarchive-dev, flex, m4
-# and time, plus ccache to speed up rebuilds.  On Ubuntu 24.04:
-#   apt-get install clang-20 lld-20 llvm-20 bmake libarchive-dev flex m4 \
-#       time ccache
+# On Linux this needs clang and lld 21, the LLVM version FreeBSD 15.2 ships
+# (its C++ headers break with older compilers under FreeBSD's warning
+# flags), plus bmake, libarchive-dev, flex, m4 and time, and ccache to
+# speed up rebuilds.  On Ubuntu 24.04, clang 21 comes from apt.llvm.org;
+# see distro/README.md.
 
 set -eu
 
@@ -57,7 +57,7 @@ FreeBSD)
 	if command -v ccache >/dev/null 2>&1; then
 		set -- -DWITH_CCACHE_BUILD CCACHE_BIN="$(command -v ccache)" "$@"
 	fi
-	LLVM_BINDIR=${LLVM_BINDIR:-/usr/lib/llvm-20/bin}
+	LLVM_BINDIR=${LLVM_BINDIR:-/usr/lib/llvm-21/bin}
 	exec "$SRCDIR/tools/build/make.py" \
 	    --host-bindir="$LLVM_BINDIR" --host-compiler-type=clang \
 	    --cross-bindir="$LLVM_BINDIR" "$@"

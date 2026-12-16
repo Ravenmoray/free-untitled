@@ -45,11 +45,18 @@ distro/build.sh buildworld buildkernel
 distro/build.sh -a arm64 buildworld buildkernel
 ```
 
-On Linux (tested on Ubuntu 24.04), install the toolchain first.  FreeBSD
-15.2's C++ library needs clang 19 or newer:
+On Linux (tested on Ubuntu 24.04), install the toolchain first.  Use clang
+21, the LLVM version FreeBSD 15.2 ships: FreeBSD's C++ headers fail to
+compile with older versions under its strict warning flags.  Ubuntu 24.04
+doesn't package clang 21, so add LLVM's own repository:
 
 ```sh
-apt-get install clang-20 lld-20 llvm-20 bmake libarchive-dev flex m4 time ccache
+curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+    -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+echo 'deb https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' \
+    > /etc/apt/sources.list.d/llvm-21.list
+apt-get update
+apt-get install clang-21 lld-21 llvm-21 bmake libarchive-dev flex m4 time ccache
 distro/build.sh buildworld buildkernel
 ```
 
