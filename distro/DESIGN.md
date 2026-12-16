@@ -99,13 +99,29 @@ This makes **ZFS the default root file system** for installed systems.
 |---|---|---|
 | Read | status, lists, history | Never asks |
 | Own settings | wallpaper, keyboard, own files | Never asks |
-| System changes | Wi-Fi for everyone, users, updates | Administrator approval, remembered for a few minutes |
+| System changes | Wi-Fi for everyone, services, updates | Administrator approval, remembered for a few minutes |
+| Security-sensitive | users and admin rights, passwords and keys, firewall, remote access, the agent's own permissions | Administrator approval every time |
 | Irreversible | erase disk, delete without snapshot | Confirmation every time, even for administrators |
 
+Security-sensitive changes are separate from other system changes
+because undoing them does not undo their effect: an SSH port that was
+open for an hour may already have let someone in.
+
 The desktop shows a password or fingerprint prompt; the CLI asks on
-the terminal.  The AI agent runs under its own identity, every action it
-takes is recorded in `ut history`, and it cannot approve its own
-requests.
+the terminal.
+
+### The AI agent
+
+- **Acts on its own** for anything that can be undone: own settings and
+  system changes alike.  Before a change that touches files, the service
+  takes a ZFS snapshot so the change stays undoable.
+- **Asks first** for security-sensitive and irreversible changes, and
+  never approves its own requests.
+- **Is visible.** It runs under its own identity; every change it makes
+  is in `ut history` with its reason, and the desktop shows a
+  notification with an Undo button.
+- **Can be limited.** Administrators can require approval for specific
+  areas, for example `ut agent require-approval network`.
 
 ## Live updates
 
@@ -116,8 +132,6 @@ FreeBSD offers no event source.
 
 ## Open questions
 
-- **How much may the agent do on its own?** For example: may it make
-  reversible system changes without asking?
 - **Names** for the distribution and the CLI.
 - **Where the AI runs:** on the machine, in the cloud, or either.
 - **Service API transport.** Proposal: JSON over a UNIX socket, described
