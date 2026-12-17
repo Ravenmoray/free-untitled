@@ -413,31 +413,20 @@ main(int argc, char *argv[])
 		quietlog = login_getcapbool(lc, "hushlogin", 0);
 
 	/*
-	 * Switching needed for NFS with root access disabled.
-	 *
-	 * XXX: This change fails to modify the additional groups for the
-	 * process, and as such, may restrict rights normally granted
-	 * through those groups.
+	 * The home directory is entered once the PAM session has started,
+	 * because a session module may mount it (pam_zfs_key does, for an
+	 * encrypted home directory) or replace it.  Look for .hushlogin now,
+	 * so that the session can be quiet; an encrypted home directory's
+	 * can't be read yet.
 	 */
-	(void)setegid(pwd->pw_gid);
-	(void)seteuid(rootlogin ? 0 : pwd->pw_uid);
-	if (!*pwd->pw_dir || chdir(pwd->pw_dir) < 0) {
-		if (login_getcapbool(lc, "requirehome", 0))
-			refused("Home directory not available", "HOMEDIR", 1);
-		if (chdir("/") < 0)
-			refused("Cannot find root directory", "ROOTDIR", 1);
-		if (!quietlog || *pwd->pw_dir)
-			printf("No home directory.\nLogging in with home = \"/\".\n");
-		pwd->pw_dir = strdup("/");
-		if (pwd->pw_dir == NULL) {
-			syslog(LOG_NOTICE, "strdup(): %m");
-			bail(SLEEP_EXIT, 1);
-		}
-	}
-	(void)seteuid(euid);
-	(void)setegid(egid);
 	if (!quietlog) {
-		quietlog = access(_PATH_HUSHLOGIN, F_OK) == 0;
+		char *hushlogin;
+
+		if (*pwd->pw_dir && asprintf(&hushlogin, "%s/%s",
+		    pwd->pw_dir, _PATH_HUSHLOGIN) >= 0) {
+			quietlog = access(hushlogin, F_OK) == 0;
+			free(hushlogin);
+		}
 		if (!quietlog)
 			pam_silent = 0;
 	}
@@ -542,6 +531,31 @@ main(int argc, char *argv[])
 	pam_session_established = 1;
 
 	/*
+	 * Switching needed for NFS with root access disabled.
+	 *
+	 * XXX: This change fails to modify the additional groups for the
+	 * process, and as such, may restrict rights normally granted
+	 * through those groups.
+	 */
+	(void)setegid(pwd->pw_gid);
+	(void)seteuid(rootlogin ? 0 : pwd->pw_uid);
+	if (!*pwd->pw_dir || chdir(pwd->pw_dir) < 0) {
+		if (login_getcapbool(lc, "requirehome", 0))
+			refused("Home directory not available", "HOMEDIR", 1);
+		if (chdir("/") < 0)
+			refused("Cannot find root directory", "ROOTDIR", 1);
+		if (!quietlog || *pwd->pw_dir)
+			printf("No home directory.\nLogging in with home = \"/\".\n");
+		pwd->pw_dir = strdup("/");
+		if (pwd->pw_dir == NULL) {
+			syslog(LOG_NOTICE, "strdup(): %m");
+			bail(SLEEP_EXIT, 1);
+		}
+	}
+	(void)seteuid(euid);
+	(void)setegid(egid);
+
+	/*
 	 * We must fork() before setuid() because we need to call
 	 * pam_close_session() as root.
 	 */
@@ -561,10 +575,8 @@ main(int argc, char *argv[])
 		int status;
 		setproctitle("-%s [pam]", getprogname());
 		/*
-		 * Leave the home directory, so that pam_close_session()
-		 * can unmount it.  If pam_open_session() mounted a file
-		 * system on it, the kernel moved our working directory
-		 * there along with the child's (see mountcheckdirs()).
+		 * Leave the home directory to the child, so that
+		 * pam_close_session() can unmount it.
 		 */
 		(void)chdir("/");
 		(void)sigprocmask(SIG_SETMASK, &omask, NULL);
