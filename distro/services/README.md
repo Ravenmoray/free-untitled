@@ -26,7 +26,8 @@ ut watch                             # changes as they happen
 
 Every command takes `--json` for structured output.  Exit status: 0
 success, 1 failure, 2 usage error, 3 needs approval or `--confirm`,
-4 can't undo (changed since, already undone, or permanent).
+4 can't undo (changed since, already undone, or permanent), 5 busy:
+another change is in progress, so try again later.
 
 Passwords never go on the command line.  `--password` takes no value:
 `ut` asks for the password twice without showing it, or, when standard
@@ -45,7 +46,16 @@ salted hash so undo can tell whether the password changed since.
 | user | `list`, `show`, `add`, `delete`, `set-password`, `grant-admin`, `revoke-admin`, `set-full-name`, `set-shell` |
 | network | `list`, `show`, `use-dhcp`, `set-address`, `set-dns`, `use-automatic-dns` |
 | wifi | `status`, `scan`, `known`, `join`, `forget`, `on`, `off` |
+| update | `check`, `install`, `versions`, `use`, `remove` |
+| encryption | `status` |
 | (built in) | `history`, `undo` |
+
+Startup tasks, such as netif, run once when the computer starts and
+don't keep running.  `service list` lists them apart, and they can be
+enabled and disabled but not started or stopped.  A few scripts, such
+as jail, ipfw_netflow and zfskeys, have a status of their own that
+always succeeds, so they show as running even when they aren't; they
+need areas of their own.
 
 ### Accounts
 
@@ -106,6 +116,43 @@ for known Wi-Fi networks.
   lets anyone signed in join Wi-Fi; see the open questions in
   [DESIGN.md](../DESIGN.md).
 
+### Updates
+
+Software updates never change the running system.  `update install`
+copies it into a new ZFS boot environment (a *version* of the system,
+named after the day, like `update-2026-12-17`), upgrades the packages
+there with `pkg -c`, and makes it the one that starts next.  Restarting
+starts using it; until then nothing has changed.
+
+- **Undo starts the previous version** from the next restart on.  The
+  new version is kept, so redo needs no download, and `update remove`
+  deletes it when you no longer want it.  `update use VERSION` picks
+  any version by hand.
+- **Each version has its own system settings** (`/etc`, `/usr/local`,
+  installed packages), as with any boot environment.  Home folders,
+  logs, mail and the change history are shared datasets outside the
+  boot environments, so history survives going back to an earlier
+  version: `/var/db/utd` is its own dataset for that reason, and `utd`
+  warns in the system log if it's ever inside the boot environment.
+  History marks changes made in another version, such as `(in
+  update-2026-12-17)`, and undoing one says which version it changes.
+- If anything fails, the half-made version is deleted and the running
+  system is untouched.  Only one update waits for a restart at a time.
+- **Removing a version destroys it**, so it needs `--confirm`, can't be
+  undone, and the agent can't do it.  The running version and the one
+  starting next can't be removed.  The agent may install updates and
+  undo them without asking, since nothing is lost either way.
+- pkg must be set up first (`pkg bootstrap`); until then `update check`
+  says how.  Updates cover packages only for now: the base system
+  itself comes from this source tree, not from pkgbase.
+
+### Encryption
+
+`encryption status` says whether the startup disk is encrypted with
+GELI, which datasets ZFS encrypts and whether they're unlocked, and
+whether swap is encrypted.  Turning encryption on isn't here yet: how
+it should work is an open question in [DESIGN.md](../DESIGN.md).
+
 ## How a change works
 
 1. A command returns a **plan**: the targets it wants changed and the
@@ -125,6 +172,11 @@ for known Wi-Fi networks.
    change as a whole that keep the system usable, such as keeping an
    administrator.  Commands check the same things in their own words;
    guards catch what undo would otherwise get past.
+
+Changes are made one at a time.  One that would have to wait more than
+a couple of seconds, behind an update for example, isn't made: it fails
+as busy and says which change is in progress.  Reading never waits.
+When `utd` stops, it finishes the change in progress first.
 
 Two flags in the registry say what can't be undone.  **Not undoable**
 changes, such as setting a password, lose nothing, so they run without

@@ -166,6 +166,49 @@ FreeBSD offers no event source.
   and turn Wi-Fi on and off.  Here, for now, it needs an administrator,
   because the services can't yet tell the person at the computer from
   someone logged in remotely.  Revisit once the desktop session exists.
+- **Where base system updates come from.** Updates install packages
+  only.  The base system is built from this tree, so shipping it as
+  updates needs our own pkgbase repository, signing keys and a build
+  machine.  Until then a new base means a new image.
+- **When updates install.** A Mac downloads updates in the background
+  and asks to restart.  Here `update install` runs only when asked.
+  Proposal: check daily, install into a new version in the background
+  (it changes nothing until a restart), and tell the person; never
+  restart for them.  There is also no `ut system restart` yet.
+- **Apps versus the system.** Every package update goes into a new
+  version and waits for a restart, even an app's.  A Mac updates apps in
+  place.  Once desktop apps exist, they may want their own, in-place
+  path with its own undo.
+- **Old versions pile up.** Each holds the space of everything that
+  changed since.  Proposal: keep the running version, the one before it,
+  and any the person kept by hand, and offer to remove the rest when
+  space runs low.  Removing needs a person, so the agent can only
+  suggest it.
+- **History across versions.** History is shared by all versions, but
+  system settings belong to the version they were made in.  History
+  marks a change made in another version, and undoing one is refused if
+  the setting differs here, or applied here, with a note saying so, if
+  it matches.  Should it be refused outright instead?
+- **How encryption works.** A Mac encrypts the whole disk (FileVault)
+  and unlocks it with any account's password before the system starts,
+  with a recovery key as the way back in.  FreeBSD offers two pieces:
+  - *GELI* encrypts the whole partition under ZFS, the system included.
+    The loader asks for the passphrase before anything starts, in text
+    for now.  GELI has two key slots, so it fits one passphrase and a
+    recovery key, not each person's password.  It's set up when
+    installing; there's no turning it on in place.
+  - *ZFS native encryption* encrypts datasets.  The loader can't read
+    them, so the system itself stays unencrypted, but each person's home
+    folder can be its own dataset, unlocked with their login password by
+    pam_zfs_key (in base).  Home folders stay locked for logins that
+    don't use the password, such as SSH keys.
+
+  Proposal: GELI on by default when installing on a laptop, with a
+  passphrase and a recovery key shown once; then `ut encryption
+  change-passphrase` and `ut encryption new-recovery-key` (security
+  tier, permanent, secrets read from the terminal, never arguments).
+  Per-person home folder encryption could come later on top.  Until
+  this is decided, `ut encryption status` only reports.
 - **Supported hardware list.** Wi-Fi, graphics, sleep and Bluetooth
   support on FreeBSD varies by model, so pick reference laptops early
   and test on them.

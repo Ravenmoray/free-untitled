@@ -68,16 +68,32 @@ A Linux host can build world and kernel, and a test disk image:
 
 ```sh
 distro/mkimage.sh -c ../images/untitled-amd64.img   # -c: serial console too
+distro/mkimage.sh -a arm64 -c ../images/untitled-arm64.img
 ```
 
-The image boots from UEFI or BIOS, on ZFS, with the system services
-running, and has no root password: it is for testing.  In QEMU:
+The amd64 image boots from UEFI or BIOS, the arm64 one from UEFI, on
+ZFS, with the system services running.  They have no root password:
+they are for testing.  In QEMU:
 
 ```sh
-qemu-system-x86_64 -m 4096 -nographic \
+qemu-system-x86_64 -nodefaults -m 4096 -display none -serial mon:stdio \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive file=../images/untitled-amd64.img,format=raw,if=virtio \
     -netdev user,id=n0 -device e1000,netdev=n0
+```
+
+`-nodefaults` leaves out QEMU's empty IDE CD-ROM.  Without KVM, probing
+it after a restart has stalled the root mount for half an hour and
+more in testing, which looks like a hang after "Trying to mount root".
+
+```sh
+cp /usr/share/AAVMF/AAVMF_VARS.fd ../images/arm64-vars.fd   # once
+qemu-system-aarch64 -M virt -cpu cortex-a72 -m 4096 -nographic \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
+    -drive if=pflash,format=raw,file=../images/arm64-vars.fd \
+    -drive file=../images/untitled-arm64.img,format=raw,if=none,id=d0 \
+    -device virtio-blk-pci,drive=d0 \
+    -netdev user,id=n0 -device virtio-net-pci,netdev=n0
 ```
 
 Making install images that contain packages, and building packages with
@@ -107,17 +123,21 @@ way, or rebase `distro/main` onto it.
 
 1. **Base builds and is branded** — world and kernel build from this
    branch; the boot menu, login message, os-release and installer use
-   the distribution's name.  *(Done for amd64, built on Linux.)*
-2. **Bootable test image** — an amd64 disk image that boots in QEMU and
-   shows the branding.  *(Done: boots from UEFI and BIOS.)*
+   the distribution's name.  *(Done for amd64 and arm64, built on
+   Linux.)*
+2. **Bootable test image** — amd64 and arm64 disk images that boot in
+   QEMU and show the branding.  *(Done: amd64 boots from UEFI and BIOS,
+   arm64 from UEFI.)*
 3. **FreeBSD build host and CI** — a FreeBSD machine or VM-based CI job
    that builds amd64 and arm64 images on every push, since packaging and
    image steps need FreeBSD.
 4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
    permission tiers; then network and Wi-Fi, users, updates and encryption.
-   *(Written: system, service, snapshot, user, network, wifi.  Tested
-   in memory, and on FreeBSD in the test image for everything but Wi-Fi,
-   which needs hardware.  Next: updates and encryption.)*
+   *(Written: system, service, snapshot, user, network, wifi, update,
+   and encryption status.  Tested in memory, and on FreeBSD in the test
+   image for everything but Wi-Fi, which needs hardware.  Updates were
+   tested with real packages: install, restart into the new version,
+   undo, and deleting a version.  Next: turning encryption on, once its design is settled.)*
 5. **Desktop prototype** — a live image that boots straight into a
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for
@@ -129,3 +149,4 @@ way, or rebase `distro/main` onto it.
 7. **Updates** — our own pkgbase repository for the base system and a
    package repository for desktop components, with one-click updates.
 8. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
+   *(The test image boots in QEMU; real hardware is next.)*
