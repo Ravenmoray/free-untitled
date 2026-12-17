@@ -113,6 +113,7 @@ type Engine struct {
 	journal  *journal.Journal
 	policy   Policy
 	guards   []Guard
+	version  func() string
 	bus      *Bus
 	Now      func() time.Time
 }
@@ -134,6 +135,17 @@ func (e *Engine) Stop() {
 	e.mu.Lock()
 	e.stopped = true
 	e.mu.Unlock()
+}
+
+// SystemVersion tells the engine how to find the running version of the
+// system, which each change records.
+func (e *Engine) SystemVersion(f func() string) { e.version = f }
+
+func (e *Engine) currentVersion() string {
+	if e.version == nil {
+		return ""
+	}
+	return e.version()
 }
 
 // New returns an engine with the built-in history and undo commands.
@@ -352,6 +364,7 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 		Summary: plan.Done,
 		Tier:    tier,
 		Effects: recorded,
+		Version: e.currentVersion(),
 		Undoes:  plan.Undoes,
 	})
 	if err != nil {

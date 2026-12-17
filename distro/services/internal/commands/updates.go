@@ -69,6 +69,8 @@ func (bootEnvHandler) Destroys(from, to effect.State) bool { return from.Present
 
 func (bootEnvHandler) KeptOnUndo(from, to effect.State) bool { return !from.Present && to.Present }
 
+func (bootEnvHandler) SharedByVersions() bool { return true }
+
 // nextBootHandler's value is the version that starts at the next restart.
 type nextBootHandler struct{ sys system.System }
 
@@ -100,6 +102,25 @@ func (nextBootHandler) Describe(_ string, from, to effect.State) string {
 }
 
 func (nextBootHandler) CanRestore(from, to effect.State) bool { return to.Present }
+
+func (nextBootHandler) SharedByVersions() bool { return true }
+
+// runningVersion returns the name of the running boot environment, or ""
+// if there are none.
+func runningVersion(sys system.System) func() string {
+	return func() string {
+		envs, err := sys.BootEnvs()
+		if err != nil {
+			return ""
+		}
+		for _, e := range envs {
+			if e.Running {
+				return e.Name
+			}
+		}
+		return ""
+	}
+}
 
 // updatesError turns "not set up" errors into advice.
 func updatesError(err error) error {

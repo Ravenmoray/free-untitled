@@ -149,3 +149,44 @@ func TestUpdatesNotSetUp(t *testing.T) {
 		t.Fatalf("fix: %q", resp.Error.Fix)
 	}
 }
+
+// History is shared by every version of the system, but most settings
+// belong to the version they were changed in, so history says where a
+// change was made when that isn't the running version.
+func TestHistorySaysWhichVersion(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+
+	wantOK(t, call(e, root, "update install", nil))
+	sys.Restart()
+	enable := wantOK(t, call(e, root, "service enable", map[string]string{"name": "ntpd"}))
+	snap := wantOK(t, call(e, root, "snapshot create", map[string]string{"dataset": "zroot/home"}))
+
+	// In the version the change was made in, nothing is marked.
+	resp := wantOK(t, call(e, alice, "history", nil))
+	if strings.Contains(resp.Text, "(in ") {
+		t.Fatalf("history marks changes made in the running version:\n%s", resp.Text)
+	}
+
+	wantOK(t, call(e, root, "update use", map[string]string{"version": "default"}))
+	sys.Restart()
+	resp = wantOK(t, call(e, alice, "history", nil))
+	if !strings.Contains(resp.Text, "Enabled ntpd (in "+today+")") {
+		t.Fatalf("history should say where ntpd was enabled:\n%s", resp.Text)
+	}
+	// Snapshots and versions belong to the whole computer.
+	for _, line := range strings.Split(resp.Text, "\n") {
+		if strings.Contains(line, "(in ") && !strings.Contains(line, "ntpd") {
+			t.Fatalf("only the ntpd change belongs to a version:\n%s", resp.Text)
+		}
+	}
+
+	resp = wantOK(t, undo(e, enable.Change.ID))
+	if !strings.Contains(resp.Text, "was made in "+today) || !strings.Contains(resp.Text, "in default, the version running now") {
+		t.Fatalf("undo should say where it applies:\n%s", resp.Text)
+	}
+	resp = wantOK(t, undo(e, snap.Change.ID))
+	if strings.Contains(resp.Text, "was made in") {
+		t.Fatalf("a snapshot is the same in every version:\n%s", resp.Text)
+	}
+}

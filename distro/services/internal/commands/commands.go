@@ -32,6 +32,7 @@ func All(sys system.System) []*core.Command {
 func Install(e *core.Engine, sys system.System) {
 	e.Register(All(sys)...)
 	e.Guard(keepAdmins(sys))
+	e.SystemVersion(runningVersion(sys))
 }
 
 func cut(s, sep string) (string, string, bool) { return strings.Cut(s, sep) }

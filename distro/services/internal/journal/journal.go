@@ -45,6 +45,10 @@ type Change struct {
 	Summary string            `json:"summary"`
 	Tier    registry.Tier     `json:"tier"`
 	Effects []effect.Effect   `json:"effects"`
+	// Version is the version of the system (boot environment) that was
+	// running.  History is shared by all versions, but most settings
+	// belong to the version they were changed in.
+	Version string `json:"version,omitempty"`
 	// Undoes is the ID of the change this one reversed, if any.
 	Undoes int `json:"undoes,omitempty"`
 	// UndoneBy is the ID of the change that reversed this one.  It is

@@ -138,6 +138,9 @@ func (h snapshotHandler) Apply(name string, to effect.State) error {
 	return h.sys.DestroySnapshot(name)
 }
 
+// Snapshots belong to the pool, so every version of the system sees them.
+func (snapshotHandler) SharedByVersions() bool { return true }
+
 func (snapshotHandler) Describe(name string, from, to effect.State) string {
 	if to.Present {
 		return "Create snapshot " + name

@@ -86,6 +86,15 @@ type Keeper interface {
 	KeptOnUndo(from, to State) bool
 }
 
+// Sharer is implemented by handlers whose targets live outside the
+// versions of the system (ZFS boot environments), so every version sees
+// the same state: snapshots, and the boot environments themselves.
+// Everything else, such as rc.conf or accounts, belongs to the version
+// it was changed in.
+type Sharer interface {
+	SharedByVersions() bool
+}
+
 // Set is the collection of handlers, by kind.
 type Set map[string]Handler
 
@@ -141,6 +150,17 @@ func (s Set) Kept(e Effect) bool {
 	}
 	k, ok := h.(Keeper)
 	return ok && k.KeptOnUndo(e.Before, e.After)
+}
+
+// Shared reports whether every version of the system sees the effect's
+// target the same way.
+func (s Set) Shared(e Effect) bool {
+	h, err := s.Handler(e.Kind)
+	if err != nil {
+		return false
+	}
+	sh, ok := h.(Sharer)
+	return ok && sh.SharedByVersions()
 }
 
 // Reversible reports whether an effect can be undone.  A kept effect

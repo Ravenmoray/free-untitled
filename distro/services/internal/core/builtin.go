@@ -24,10 +24,14 @@ func (e *Engine) historyCommand() *Command {
 			if len(changes) == 0 {
 				return &Result{Text: "No changes yet.", Data: changes}, nil
 			}
+			current := e.currentVersion()
 			var b strings.Builder
 			fmt.Fprintf(&b, "%5s  %-12s  %-16s  %s\n", "ID", "When", "Who", "What")
 			for _, c := range changes {
 				what := c.Summary
+				if e.madeElsewhere(c, current) {
+					what += fmt.Sprintf(" (in %s)", c.Version)
+				}
 				if c.UndoneBy != 0 && !e.journal.Active(c.ID) {
 					what += fmt.Sprintf(" (undone by %d)", c.UndoneBy)
 				}
@@ -80,6 +84,10 @@ func (e *Engine) undoCommand() *Command {
 				Undoes: c.ID,
 				Area:   areaOf(e, c),
 			}
+			if current := e.currentVersion(); e.madeElsewhere(c, current) {
+				plan.Note = fmt.Sprintf("Change %d was made in %s.  Settings belong to the version of the system they were changed in, so this undoes it in %s, the version running now.",
+					c.ID, c.Version, current)
+			}
 			for i := len(c.Effects) - 1; i >= 0; i-- {
 				ef := c.Effects[i]
 				if e.effects.Kept(ef) {
@@ -90,6 +98,20 @@ func (e *Engine) undoCommand() *Command {
 			return plan, nil
 		},
 	}
+}
+
+// madeElsewhere reports whether a change touched settings that belong to
+// a version of the system other than the current one.
+func (e *Engine) madeElsewhere(c journal.Change, current string) bool {
+	if c.Version == "" || current == "" || c.Version == current {
+		return false
+	}
+	for _, ef := range c.Effects {
+		if !e.effects.Shared(ef) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkUndoable refuses changes that can't be reversed faithfully, such
