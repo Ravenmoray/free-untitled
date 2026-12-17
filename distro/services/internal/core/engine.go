@@ -68,6 +68,9 @@ type Plan struct {
 	// Tier raises the permission needed above the command's own, for
 	// example when enabling a remote-access service.
 	Tier registry.Tier
+	// Destructive marks a plan that destroys data although its command
+	// doesn't always, such as one that deletes snapshots on the way.
+	Destructive bool
 	// Done describes the change once made, such as "Enabled sshd".  It
 	// is also the change's summary in history.
 	Done string
@@ -359,7 +362,7 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 		}
 	}
 	steps := e.steps(effects)
-	undoable, destructive := !cmd.NotUndoable, cmd.Destructive
+	undoable, destructive := !cmd.NotUndoable, cmd.Destructive || plan.Destructive
 	for _, s := range steps {
 		undoable = undoable && s.Reversible
 		destructive = destructive || s.Destroys
@@ -398,7 +401,7 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 	}
 
 	if err := e.apply(effects); err != nil {
-		resp := fail(&protocol.Error{Code: protocol.ErrFailed, Message: err.Error()})
+		resp := fail(asError(err))
 		resp.Plan = steps
 		return resp
 	}
@@ -448,10 +451,19 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 }
 
 // apply makes the effects in order.  If one fails, the ones already made
-// are reversed, so a change happens completely or not at all.
+// are reversed, so a change happens completely or not at all.  A handler
+// that fails with a *protocol.Error, such as a usage error for a wrong
+// password, has its error passed on as it is once that's done.
 func (e *Engine) apply(effects []effect.Effect) error {
 	for i, ef := range effects {
 		if err := e.effects.Apply(ef); err != nil {
+			var perr *protocol.Error
+			if errors.As(err, &perr) {
+				if rerr := e.revert(effects, i); rerr != nil {
+					return fmt.Errorf("%s Taking back the earlier steps failed: %v", perr.Message, rerr)
+				}
+				return perr
+			}
 			msg := fmt.Sprintf("Couldn't %s: %v", lowerFirst(e.effects.Describe(ef)), err)
 			if rerr := e.revert(effects, i); rerr != nil {
 				return fmt.Errorf("%s. Taking back the earlier steps also failed: %v", msg, rerr)
