@@ -654,6 +654,14 @@ dsl_dataset_alloc(zfs_opt_t *zfs, zfs_dsl_dir_t *dir)
 	ds->phys->ds_dir_obj = dir->dirid;
 	ds->phys->ds_deadlist_obj = deadlistid;
 	ds->phys->ds_creation_txg = TXG - 1;
+	/*
+	 * Like the other file systems, use the -T timestamp if one was given,
+	 * and otherwise the time makefs started.  Without this, every dataset
+	 * claims to have been created in 1970, which shows in "zfs list -o
+	 * creation" and in boot environment lists.
+	 */
+	ds->phys->ds_creation_time = stampst.st_ino != 0 ?
+	    (uint64_t)stampst.st_ctime : (uint64_t)start_time.tv_sec;
 	if (ds != zfs->snapds)
 		ds->phys->ds_prev_snap_txg = TXG - 1;
 	ds->phys->ds_guid = randomguid();
