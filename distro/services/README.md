@@ -162,9 +162,19 @@ they sign in with the password and locks it when they sign out; see
   it from another administrator's account, or as root at the console.
   It's security-sensitive.  Undoing it moves the files back out, which
   needs the home folder unlocked.
+- `encryption on NAME --at-sign-in` encrypts it when NAME next signs in
+  at the computer instead, when the password is at hand and the folder
+  isn't in use yet.  It doesn't take a password, so people can ask for
+  their own, and the agent can't; anyone else's needs an administrator.
+  Sign-in says what's happening, and if it can't be done yet, such as
+  when NAME is signed in somewhere else or has programs running, why;
+  it's tried again at the next sign-in.  The request is kept in
+  `/var/db/utd/encrypt-at-sign-in`, shared by every version of the
+  system, and goes with the account if it's deleted.
 - `encryption off NAME` does the reverse for an unlocked home folder.
   It can't be undone, because encrypting needs the password; run
-  `encryption on` again instead.
+  `encryption on` again instead.  For a home folder waiting to be
+  encrypted at sign-in, it stops waiting, which can be undone.
 - `encryption unlock NAME` and `encryption lock NAME` are for sign-ins
   that don't use the password, such as SSH with a key, which leave the
   home folder locked.  People unlock and lock their own; anyone else's
@@ -193,14 +203,40 @@ What it doesn't protect:
 - A program still running from the home folder after its owner signs
   out keeps it open, so it stays unlocked; `encryption lock` says it's
   in use until the program ends.
+- Only signing in at the computer encrypts a home folder that's waiting
+  for it.  Signing in over SSH doesn't: the session starts after the
+  person's own programs do, and with a key there's no password.  Nor
+  does `su`, which doesn't start a session.
 
-Two changes in this tree make it work.  pam_zfs_key leaves home folders
-that aren't encrypted alone: upstream's unmounts any file system named
-after the account when its last session ends, and then can't mount it
-again.  login(1) leaves the home folder once the session has started:
-it went into the folder before pam_zfs_key mounted it, and mounting moves
-anything in the mount point onto the new file system, so the folder was
-busy at sign-out and stayed unlocked.
+Encrypting at sign-in works like this.  OpenPAM forgets the password
+once authentication is over, so pam_ut_sign_in(8), in
+`/etc/pam.d/system`, keeps a copy at authentication for a person whose
+home folder is waiting to be encrypted, and nobody else.  As the session
+starts, it runs `/usr/local/libexec/ut-sign-in` with it, which passes it
+to utd with `encryption sign-in`, a command the system runs itself: it
+isn't listed, and only root may run it.  Then pam_ut_sign_in hands the
+password to pam_zfs_key, which unlocks the newly encrypted home folder,
+and login goes into it.
+
+A move into or out of encryption copies the home folder to a new file
+system, sets the old one aside, renames the new one into place and
+deletes the old one.  If the computer stops part way, the old one is
+still there under another name, and `encryption status` says so; utd
+tidies up when it starts.  If the new one isn't in place yet, the old
+one goes back and the unfinished copy is deleted; otherwise the old one
+is deleted, as the move would have.  If something else has appeared at
+the home folder's path since, utd leaves both alone, and says so.
+
+Besides pam_ut_sign_in, two changes in this tree make it work.
+pam_zfs_key leaves home folders that aren't encrypted alone: upstream's
+unmounts any file system named after the account when its last session
+ends, and then can't mount it again.  login(1) goes into the home folder
+only once the session has started.  Upstream's goes in first, which keeps the folder busy while
+sign-in encrypts it; and when pam_zfs_key mounts the folder, mounting
+moves anything inside the mount point onto the new file system, login
+included, so the folder stayed busy at sign-out and wasn't locked.  A
+`.hushlogin` in an encrypted home folder can't be seen before it's
+unlocked, so it doesn't quiet sign-in.
 
 ## How a change works
 

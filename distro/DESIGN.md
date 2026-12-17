@@ -200,12 +200,16 @@ FreeBSD offers no event source.
   key, and unlocking it with our own PAM module instead of pam_zfs_key.
   Is that worth it, and should the recovery key be per person or one
   per computer, held by an administrator?
-- **Encrypting your own home folder.** It has to be copied while nobody
-  uses it, so `ut encryption on` refuses while its owner is signed in,
-  which on a computer with one account means always.  Proposal: when
-  the owner asks, encrypt it at their next sign-in, when the password is
-  at hand, with the login window showing progress (legacy FileVault
-  encrypted at sign-out the same way).
+- **Encrypting your own home folder.** Decided: it has to be copied
+  while nobody uses it, which on a computer with one account means never
+  while its owner is signed in, so `ut encryption on NAME --at-sign-in`
+  encrypts it at their next sign-in at the computer, when the password
+  is at hand (legacy FileVault encrypted at sign-out the same way).
+  Anyone may ask for their own; it's done by a step in the sign-in
+  session, and utd tidies up after one that was cut off.  Still open:
+  the login window should show progress, where the console only prints
+  a line before and after; and a person who only ever signs in over SSH
+  waits forever, so should `ut` suggest signing in at the computer?
 - **Encrypted by default.** Should the first-run assistant encrypt the
   first account's home folder, as a Mac turns FileVault on?  Not before
   recovery is settled.
