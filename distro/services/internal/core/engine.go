@@ -106,8 +106,13 @@ type Policy struct {
 
 // Engine runs commands.
 type Engine struct {
-	mu       sync.Mutex // serializes changes
-	stopped  bool       // set by Stop, under mu
+	mu      sync.Mutex // serializes changes
+	stopped bool       // set by Stop, under mu
+	// BusyWait is how long a change waits for the one in progress
+	// before it gives up and says what's in the way.
+	BusyWait time.Duration
+	busyMu   sync.Mutex
+	busy     *busyWith // the change in progress, under busyMu
 	commands map[string]*Command
 	effects  effect.Set
 	journal  *journal.Journal
@@ -116,6 +121,50 @@ type Engine struct {
 	version  func() string
 	bus      *Bus
 	Now      func() time.Time
+}
+
+// busyWith describes the change in progress.
+type busyWith struct {
+	command string
+	actor   string
+	since   time.Time
+}
+
+// lock takes the change lock, waiting at most BusyWait.  Changes such as
+// installing updates can take minutes; rather than hang that long, a
+// second change gives up and says what's in progress, so a person or the
+// agent can decide what to do.
+func (e *Engine) lock(cmd string, a Actor) bool {
+	deadline := time.Now().Add(e.BusyWait)
+	for !e.mu.TryLock() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.busyMu.Lock()
+	e.busy = &busyWith{command: cmd, actor: a.User, since: time.Now()}
+	e.busyMu.Unlock()
+	return true
+}
+
+func (e *Engine) unlock() {
+	e.busyMu.Lock()
+	e.busy = nil
+	e.busyMu.Unlock()
+	e.mu.Unlock()
+}
+
+func (e *Engine) busyError() *protocol.Error {
+	e.busyMu.Lock()
+	b := e.busy
+	e.busyMu.Unlock()
+	msg := "Another change is in progress, so nothing was changed."
+	if b != nil {
+		msg = fmt.Sprintf("Another change is in progress (%s %s, by %s, for %s), so nothing was changed.",
+			CLIName, b.command, b.actor, time.Since(b.since).Round(time.Second))
+	}
+	return &protocol.Error{Code: protocol.ErrBusy, Message: msg, Fix: "Try again once it's done."}
 }
 
 // A Guard checks a change as a whole before it is made, whatever planned
@@ -157,6 +206,7 @@ func New(j *journal.Journal, effects effect.Set, policy Policy) *Engine {
 		policy:   policy,
 		bus:      NewBus(),
 		Now:      time.Now,
+		BusyWait: 2 * time.Second,
 	}
 	e.Register(e.historyCommand(), e.undoCommand())
 	return e
@@ -222,11 +272,13 @@ func (e *Engine) Call(a Actor, req protocol.Request) protocol.Response {
 		return success(res.Text, res.Data)
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if !e.lock(cmd.Name, a) {
+		return fail(e.busyError())
+	}
+	defer e.unlock()
 	if e.stopped {
 		return fail(&protocol.Error{
-			Code:    protocol.ErrFailed,
+			Code:    protocol.ErrBusy,
 			Message: "The system services are stopping, so nothing was changed.",
 			Fix:     "Try again once they have started again.",
 		})

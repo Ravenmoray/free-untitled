@@ -309,7 +309,7 @@ func TestStopWaitsForChange(t *testing.T) {
 	close(release)
 	wantOK(t, <-done)
 	<-stopped
-	resp := wantErr(t, call(e, root, "service enable", map[string]string{"name": "ntpd"}), protocol.ErrFailed)
+	resp := wantErr(t, call(e, root, "service enable", map[string]string{"name": "ntpd"}), protocol.ErrBusy)
 	if !strings.Contains(resp.Error.Message, "stopping") {
 		t.Fatalf("got %q", resp.Error.Message)
 	}
@@ -349,4 +349,38 @@ func TestStartupTasks(t *testing.T) {
 	}
 	// Enabling and disabling still works: it decides whether it runs.
 	wantOK(t, call(e, root, "service disable", map[string]string{"name": "netif"}))
+}
+
+// A change that would have to wait for a long one, such as installing
+// updates, gives up quickly and says what's in the way.
+func TestBusy(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+	e.BusyWait = 20 * time.Millisecond
+	started, release := make(chan struct{}), make(chan struct{})
+	e.Register(&core.Command{
+		Spec: registry.Spec{Name: "test slow", Tier: registry.TierSystem, Changes: true},
+		Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+			close(started)
+			<-release
+			return &core.Plan{Unchanged: "Nothing to do."}, nil
+		},
+	})
+	done := make(chan protocol.Response)
+	go func() { done <- call(e, root, "test slow", nil) }()
+	<-started
+
+	resp := wantErr(t, call(e, alice, "service enable", map[string]string{"name": "ntpd"}), protocol.ErrBusy)
+	if !strings.Contains(resp.Error.Message, "(ut test slow, by root, for ") {
+		t.Fatalf("got %q", resp.Error.Message)
+	}
+	if rc(t, sys, "ntpd_enable") != "<unset>" {
+		t.Fatal("a busy change must change nothing")
+	}
+	// Reading doesn't wait.
+	wantOK(t, call(e, alice, "service status", map[string]string{"name": "ntpd"}))
+
+	close(release)
+	wantOK(t, <-done)
+	wantOK(t, call(e, root, "service enable", map[string]string{"name": "ntpd"}))
 }

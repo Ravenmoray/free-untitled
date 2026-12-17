@@ -6,7 +6,8 @@
 // asks for them on the terminal, or reads them from standard input.
 //
 // Exit status: 0 success, 1 failure, 2 usage error, 3 needs approval or
-// --confirm, 4 can't undo (changed since, already undone, or permanent).
+// --confirm, 4 can't undo (changed since, already undone, or permanent),
+// 5 busy: another change is in progress, so try again later.
 package main
 
 import (
@@ -30,6 +31,7 @@ const (
 	exitUsage    = 2
 	exitNeeds    = 3
 	exitConflict = 4
+	exitBusy     = 5
 )
 
 func main() {
@@ -212,6 +214,8 @@ func exitCode(resp protocol.Response) int {
 		return exitNeeds
 	case protocol.ErrConflict, protocol.ErrAlreadyUndone, protocol.ErrNotUndoable:
 		return exitConflict
+	case protocol.ErrBusy:
+		return exitBusy
 	}
 	return exitFailed
 }

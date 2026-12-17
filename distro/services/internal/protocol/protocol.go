@@ -65,6 +65,7 @@ const (
 	ErrAlreadyUndone = "already_undone" // the change was undone already
 	ErrNotUndoable   = "not_undoable"   // the change can't be undone at all
 	ErrFailed        = "failed"         // the system refused the change
+	ErrBusy          = "busy"           // another change is in progress; try again later
 	ErrInternal      = "internal"
 )
 
