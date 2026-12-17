@@ -64,9 +64,24 @@ distro/build.sh buildworld buildkernel
 ```
 
 Build output goes to `../obj` next to the source, or to `$OBJDIR`.
-A Linux host can build world and kernel.  Making install images that
-contain packages, and building packages with poudriere, still need a
-FreeBSD host (see the roadmap).
+A Linux host can build world and kernel, and a test disk image:
+
+```sh
+distro/mkimage.sh -c ../images/untitled-amd64.img   # -c: serial console too
+```
+
+The image boots from UEFI or BIOS, on ZFS, with the system services
+running, and has no root password: it is for testing.  In QEMU:
+
+```sh
+qemu-system-x86_64 -m 4096 -nographic \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive file=../images/untitled-amd64.img,format=raw,if=virtio \
+    -netdev user,id=n0 -device e1000,netdev=n0
+```
+
+Making install images that contain packages, and building packages with
+poudriere, still need a FreeBSD host (see the roadmap).
 
 ## Renaming
 
@@ -92,18 +107,17 @@ way, or rebase `distro/main` onto it.
 
 1. **Base builds and is branded** — world and kernel build from this
    branch; the boot menu, login message, os-release and installer use
-   the distribution's name.  *(In progress.)*
+   the distribution's name.  *(Done for amd64, built on Linux.)*
 2. **Bootable test image** — an amd64 disk image that boots in QEMU and
-   shows the branding.  *(Script written; waiting on the first build.)*
+   shows the branding.  *(Done: boots from UEFI and BIOS.)*
 3. **FreeBSD build host and CI** — a FreeBSD machine or VM-based CI job
    that builds amd64 and arm64 images on every push, since packaging and
    image steps need FreeBSD.
 4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
    permission tiers; then network and Wi-Fi, users, updates and encryption.
-   *(Written and tested in memory: system, service, snapshot, user,
-   network, wifi.  The FreeBSD backends are tested against stand-ins and
-   sample tool output; nothing has run on FreeBSD yet.  Next: updates
-   and encryption.)*
+   *(Written: system, service, snapshot, user, network, wifi.  Tested
+   in memory, and on FreeBSD in the test image for everything but Wi-Fi,
+   which needs hardware.  Next: updates and encryption.)*
 5. **Desktop prototype** — a live image that boots straight into a
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for
