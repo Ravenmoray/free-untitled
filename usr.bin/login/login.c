@@ -560,6 +560,13 @@ main(int argc, char *argv[])
 		 */
 		int status;
 		setproctitle("-%s [pam]", getprogname());
+		/*
+		 * Leave the home directory, so that pam_close_session()
+		 * can unmount it.  If pam_open_session() mounted a file
+		 * system on it, the kernel moved our working directory
+		 * there along with the child's (see mountcheckdirs()).
+		 */
+		(void)chdir("/");
 		(void)sigprocmask(SIG_SETMASK, &omask, NULL);
 		waitpid(pid, &status, 0);
 		(void)sigprocmask(SIG_BLOCK, &mask, NULL);
