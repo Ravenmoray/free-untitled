@@ -6,7 +6,8 @@ import (
 	"strings"
 )
 
-// Encryption is how this computer's disks are encrypted.  FreeBSD has
+// Encryption is how this computer's disks are encrypted.  Its lists are
+// empty rather than nil, so JSON shows [] for "none".  FreeBSD has
 // two ways: GELI encrypts a whole disk partition below ZFS, and ZFS can
 // encrypt datasets itself.  The loader can't read datasets ZFS encrypts,
 // so the system itself is only ever encrypted with GELI.
@@ -38,7 +39,7 @@ func Encrypted(dev string) bool { return strings.HasSuffix(dev, ".eli") }
 // parsePoolDevices picks the device paths out of "zpool status -P"
 // output: every word in the config section that starts with /dev/.
 func parsePoolDevices(out string) []string {
-	var devs []string
+	devs := []string{}
 	inConfig := false
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
@@ -78,7 +79,7 @@ func parseEncryptedDatasets(out string) []EncryptedDataset {
 		}
 		props[f[0]][f[1]] = f[2]
 	}
-	var list []EncryptedDataset
+	list := []EncryptedDataset{}
 	for name, p := range props {
 		if enc := p["encryption"]; enc == "" || enc == "off" || enc == "-" {
 			continue
@@ -96,7 +97,7 @@ func parseEncryptedDatasets(out string) []EncryptedDataset {
 
 // parseSwap reads "swapctl -l" output.
 func parseSwap(out string) []string {
-	var devs []string
+	devs := []string{}
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())

@@ -64,7 +64,10 @@ func TestParseSwap(t *testing.T) {
 	if got := parseSwap(out); !reflect.DeepEqual(got, []string{"/dev/ada0p3.eli"}) {
 		t.Errorf("got %q", got)
 	}
-	if got := parseSwap("Device:       1024-blocks     Used:\n"); len(got) != 0 {
-		t.Errorf("no swap: got %q", got)
+	if got := parseSwap("Device:       1024-blocks     Used:\n"); got == nil || len(got) != 0 {
+		t.Errorf("no swap: want an empty list, got %#v", got)
+	}
+	if got := parseEncryptedDatasets("zroot\tencryption\toff\n"); got == nil || len(got) != 0 {
+		t.Errorf("no encrypted datasets: want an empty list, got %#v", got)
 	}
 }
