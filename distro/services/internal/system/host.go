@@ -37,6 +37,10 @@ type Host struct {
 	WifiState string
 	// RCDirs hold rc scripts: the base system's, then local_startup's.
 	RCDirs []string
+	// HomeRequests holds a file for each account whose home folder is
+	// to be encrypted at its next sign-in, named after the account and
+	// holding its user ID.
+	HomeRequests string
 }
 
 // NewHost returns the running system.
@@ -54,6 +58,7 @@ func NewHost() *Host {
 		WPAConf:        "/etc/wpa_supplicant.conf",
 		WifiState:      "/var/db/utd/wifi",
 		RCDirs:         []string{"/etc/rc.d", "/usr/local/etc/rc.d"},
+		HomeRequests:   "/var/db/utd/encrypt-at-sign-in",
 	}
 }
 

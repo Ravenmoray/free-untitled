@@ -57,6 +57,7 @@ func main() {
 	}
 	engine := core.New(j, commands.Effects(sys), policy)
 	commands.Install(engine, sys)
+	repairHomes(logger, sys)
 
 	l, err := server.Listen(*socket)
 	if err != nil {
@@ -76,6 +77,29 @@ func main() {
 	// Let a change in progress, such as an update, finish first.
 	engine.Stop()
 	logger.Printf("stopped")
+}
+
+// repairHomes tidies up after a home folder's move into or out of
+// encryption that was cut off, by a power cut say.  Nothing else moves
+// home folders, and none is being moved before utd answers requests.
+func repairHomes(logger *log.Logger, sys system.System) {
+	users, err := sys.Users()
+	if err != nil {
+		logger.Printf("can't check home folders: %v", err)
+		return
+	}
+	for _, u := range users {
+		if !u.Person() {
+			continue
+		}
+		did, err := sys.RepairHome(u)
+		if did != "" {
+			logger.Printf("tidied up %s's home folder after a move that was cut off: %s", u.Name, did)
+		}
+		if err != nil {
+			logger.Printf("can't tidy up %s's home folder: %v", u.Name, err)
+		}
+	}
 }
 
 // warnIfInsideBootEnv warns when the history is on the root file system.

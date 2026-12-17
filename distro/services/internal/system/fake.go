@@ -23,6 +23,7 @@ type Fake struct {
 	enc       *Encryption
 	fsHomes   map[string]*fakeHome // account name -> its home folder's file system
 	signedIn  map[string]bool
+	requests  map[string]int // account name -> user ID, to encrypt at sign-in
 	homeUsed  int64
 	homeFree  int64
 	// Fail makes the named operation fail, to test rollback.
@@ -57,6 +58,7 @@ func NewFake() *Fake {
 		upd:       newFakeUpdates(),
 		fsHomes:   map[string]*fakeHome{},
 		signedIn:  map[string]bool{},
+		requests:  map[string]int{},
 		homeUsed:  1 << 20,
 		homeFree:  10 << 30,
 		Fail:      map[string]error{},

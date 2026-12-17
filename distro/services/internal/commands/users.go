@@ -387,6 +387,8 @@ type userInfo struct {
 	// encrypted with the password, and whether it's unlocked now.
 	HomeEncrypted bool `json:"home_encrypted"`
 	HomeUnlocked  bool `json:"home_unlocked,omitempty"`
+	// HomeEncryptAtSignIn says it's to be encrypted at the next sign-in.
+	HomeEncryptAtSignIn bool `json:"home_encrypt_at_sign_in,omitempty"`
 }
 
 func infoOf(u system.User, adminList []string) userInfo {
@@ -480,7 +482,10 @@ func userCommands(sys system.System) []*core.Command {
 						return nil, err
 					}
 					info.HomeEncrypted, info.HomeUnlocked = st.Encrypted, st.Unlocked
+					info.HomeEncryptAtSignIn = st.EncryptAtSignIn
 					switch {
+					case st.EncryptAtSignIn:
+						home += " (encrypts at the next sign-in)"
 					case st.Encrypted && st.Unlocked:
 						home += " (encrypted, unlocked)"
 					case st.Encrypted:
@@ -628,7 +633,9 @@ func userCommands(sys system.System) []*core.Command {
 				if err != nil {
 					return nil, err
 				}
-				var intents []core.Intent
+				// A request to encrypt the home folder at sign-in goes
+				// with the account, and comes back if it does.
+				intents := []core.Intent{{Kind: KindHomeEncryptAtSignIn, Target: name, To: effect.Absent}}
 				for _, g := range groups {
 					intents = append(intents, core.Intent{Kind: KindMember, Target: memberTarget(g, name), To: effect.Absent})
 				}

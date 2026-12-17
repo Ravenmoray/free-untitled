@@ -37,8 +37,9 @@ func Effects(sys system.System) effect.Set {
 		KindBootEnv:  bootEnvHandler{sys},
 		KindNextBoot: nextBootHandler{sys},
 
-		KindHomeEncryption: homeEncryptionHandler{sys},
-		KindHomeLock:       homeLockHandler{sys},
+		KindHomeEncryption:      homeEncryptionHandler{sys},
+		KindHomeLock:            homeLockHandler{sys},
+		KindHomeEncryptAtSignIn: homeRequestHandler{sys},
 	}
 }
 

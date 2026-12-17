@@ -37,6 +37,14 @@ type Homes interface {
 	UnlockHome(u User, password string) error
 	// LockHome unmounts an encrypted home folder and unloads its key.
 	LockHome(u User) error
+	// SetEncryptAtSignIn asks for a home folder to be encrypted when
+	// its owner next signs in, or stops asking.  EncryptHome and
+	// DecryptHome stop asking too.
+	SetEncryptAtSignIn(u User, on bool) error
+	// RepairHome finishes or undoes a move into or out of encryption
+	// that was cut off, such as by a power cut, and says what it did.
+	// It does nothing, and returns "", when there's nothing to repair.
+	RepairHome(u User) (string, error)
 }
 
 // HomeState is how a person's home folder is kept.  Its lists are empty
@@ -54,6 +62,9 @@ type HomeState struct {
 	Unlocked bool `json:"unlocked"`
 	// Snapshots are the file system's own snapshots.
 	Snapshots []string `json:"snapshots"`
+	// EncryptAtSignIn is true when a home folder that isn't encrypted
+	// is to be encrypted when its owner next signs in.
+	EncryptAtSignIn bool `json:"encrypt_at_sign_in,omitempty"`
 	// Problem says why encryption can't be turned on or off for this
 	// home folder, if it can't, such as "/home isn't on ZFS".
 	Problem string `json:"problem,omitempty"`

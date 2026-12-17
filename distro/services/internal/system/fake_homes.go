@@ -21,7 +21,8 @@ func (f *Fake) HomeState(u User) (HomeState, error) {
 	if err := f.fail("homestate", u.Name); err != nil {
 		return HomeState{}, err
 	}
-	st := HomeState{Path: u.Home, Snapshots: []string{}}
+	uid, requested := f.requests[u.Name]
+	st := HomeState{Path: u.Home, Snapshots: []string{}, EncryptAtSignIn: requested && uid == u.UID}
 	if u.Home != "/home/"+u.Name {
 		st.Problem = fmt.Sprintf("only a home folder in /home named after its account can be, and %s's is %s", u.Name, u.Home)
 		return st, nil
@@ -32,8 +33,27 @@ func (f *Fake) HomeState(u User) (HomeState, error) {
 		st.Encrypted = fh.encrypted
 		st.Unlocked = fh.encrypted && fh.unlocked
 		st.Snapshots = f.homeSnapshots(u.Name)
+		st.EncryptAtSignIn = st.EncryptAtSignIn && !fh.encrypted
 	}
 	return st, nil
+}
+
+func (f *Fake) SetEncryptAtSignIn(u User, on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("request", u.Name); err != nil {
+		return err
+	}
+	if on {
+		f.requests[u.Name] = u.UID
+	} else {
+		delete(f.requests, u.Name)
+	}
+	return nil
+}
+
+func (f *Fake) RepairHome(u User) (string, error) {
+	return "", nil
 }
 
 // homeSnapshots lists the snapshots of a home folder's file system; f.mu
@@ -94,6 +114,7 @@ func (f *Fake) EncryptHome(u User, password string) error {
 		return err
 	}
 	f.fsHomes[u.Name] = &fakeHome{encrypted: true, key: password}
+	delete(f.requests, u.Name)
 	return nil
 }
 
@@ -114,6 +135,7 @@ func (f *Fake) DecryptHome(u User) error {
 		return err
 	}
 	f.fsHomes[u.Name] = &fakeHome{}
+	delete(f.requests, u.Name)
 	return nil
 }
 

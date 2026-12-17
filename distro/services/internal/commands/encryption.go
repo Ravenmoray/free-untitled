@@ -7,6 +7,7 @@ import (
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/effect"
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/registry"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/system"
 )
@@ -22,6 +23,9 @@ import (
 const (
 	KindHomeEncryption = "home-encryption" // target: account name; "on" or "off"
 	KindHomeLock       = "home-lock"       // target: account name; "locked" or "unlocked"
+	// target: account name; "requested" while the home folder is to be
+	// encrypted when its owner next signs in, else absent
+	KindHomeEncryptAtSignIn = "home-encryption-request"
 )
 
 // homeEncryptionHandler encrypts home folders.  Encrypting needs the
@@ -170,6 +174,43 @@ func (homeLockHandler) CanRestore(from, to effect.State) bool { return to.Value 
 
 func (homeLockHandler) SharedByVersions() bool { return true }
 
+// homeRequestHandler keeps requests to encrypt a home folder when its
+// owner next signs in, when the password is at hand.  A request that
+// has been carried out reads as absent.
+type homeRequestHandler struct{ sys system.System }
+
+func (h homeRequestHandler) Read(name string) (effect.State, error) {
+	_, st, ok, err := homeEncryptionHandler(h).home(name)
+	if err != nil || !ok || !st.EncryptAtSignIn {
+		return effect.Absent, err
+	}
+	return effect.Is("requested"), nil
+}
+
+func (h homeRequestHandler) Apply(name string, to effect.State) error {
+	u, ok, err := findUser(h.sys, name)
+	switch {
+	case err != nil:
+		return err
+	case !ok && to.Present:
+		return fmt.Errorf("there is no account %s", name)
+	case !ok:
+		return nil
+	}
+	return h.sys.SetEncryptAtSignIn(u, to.Present)
+}
+
+func (homeRequestHandler) Describe(name string, from, to effect.State) string {
+	if to.Present {
+		return "Encrypt " + name + "'s home folder when they next sign in"
+	}
+	return "Stop waiting to encrypt " + name + "'s home folder at sign-in"
+}
+
+func (homeRequestHandler) CanRestore(from, to effect.State) bool { return true }
+
+func (homeRequestHandler) SharedByVersions() bool { return true }
+
 // ---- commands -------------------------------------------------------------
 
 // encryptionStatus is what "encryption status" reports.
@@ -183,7 +224,10 @@ type homeStatus struct {
 	Path      string `json:"path"`
 	Encrypted bool   `json:"encrypted"`
 	Unlocked  bool   `json:"unlocked"`
-	Problem   string `json:"problem,omitempty"`
+	// AtSignIn is true when it's to be encrypted at its owner's next
+	// sign-in.
+	AtSignIn bool   `json:"encrypt_at_sign_in,omitempty"`
+	Problem  string `json:"problem,omitempty"`
 }
 
 func homeStatuses(sys system.System) ([]homeStatus, error) {
@@ -200,7 +244,8 @@ func homeStatuses(sys system.System) ([]homeStatus, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, homeStatus{User: u.Name, Path: u.Home, Encrypted: st.Encrypted, Unlocked: st.Unlocked, Problem: st.Problem})
+		out = append(out, homeStatus{User: u.Name, Path: u.Home, Encrypted: st.Encrypted, Unlocked: st.Unlocked,
+			AtSignIn: st.EncryptAtSignIn, Problem: st.Problem})
 	}
 	return out, nil
 }
@@ -243,12 +288,15 @@ func encryptionCommands(sys system.System) []*core.Command {
 		{
 			Spec: registry.Spec{
 				Name:    "encryption on",
-				Summary: "Encrypt a person's home folder with their password",
+				Summary: "Encrypt a person's home folder with their password, now or when they next sign in",
 				Args: []registry.Arg{
 					userArg(),
-					passwordArg("the person's password: the home folder opens with it when they sign in"),
+					{Name: "password", Kind: registry.Secret, Required: true, Unless: "at-sign-in",
+						Help: "the person's password: the home folder opens with it when they sign in"},
+					{Name: "at-sign-in", Kind: registry.Bool,
+						Help: "encrypt it when the person next signs in at the computer, with the password they sign in with; for a home folder in use, such as your own"},
 				},
-				Tier: registry.TierSecurity, Changes: true,
+				Tier: registry.TierOwn, Changes: true,
 			},
 			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
 				name := a.String("name")
@@ -259,11 +307,15 @@ func encryptionCommands(sys system.System) []*core.Command {
 				if st.Encrypted {
 					return &core.Plan{Unchanged: fmt.Sprintf("%s's home folder is already encrypted.", name)}, nil
 				}
+				if a.Bool("at-sign-in") {
+					return encryptAtSignIn(ctx, sys, a, u, st)
+				}
 				if len(a.String("password")) < system.MinKeyPassword {
 					return nil, core.Usage(fmt.Sprintf("Give %s a longer password first: %s user set-password %s", name, core.CLIName, name),
 						"A home folder can only be encrypted with a password of at least %d characters.", system.MinKeyPassword)
 				}
-				if err := readyToMove(sys, u, "encrypted"); err != nil {
+				if err := readyToMove(sys, u, "encrypted",
+					fmt.Sprintf("Or encrypt it when they next sign in: %s encryption on %s --at-sign-in", core.CLIName, name)); err != nil {
 					return nil, err
 				}
 				intents := deleteHomeSnapshots(st)
@@ -288,6 +340,7 @@ func encryptionCommands(sys system.System) []*core.Command {
 				}
 				return &core.Plan{
 					Intents:     intents,
+					Tier:        registry.TierSecurity,
 					Destructive: len(st.Snapshots) > 0,
 					Done:        "Encrypted " + name + "'s home folder",
 					Note:        note,
@@ -297,12 +350,25 @@ func encryptionCommands(sys system.System) []*core.Command {
 		{
 			Spec: registry.Spec{
 				Name:    "encryption off",
-				Summary: "Stop encrypting a person's home folder, keeping its files",
+				Summary: "Stop encrypting a person's home folder, keeping its files, or stop waiting to encrypt it at sign-in",
 				Args:    []registry.Arg{userArg()},
-				Tier:    registry.TierSecurity, Changes: true,
+				Tier:    registry.TierOwn, Changes: true,
 			},
 			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
 				name := a.String("name")
+				// A request to encrypt it at sign-in is cancelled
+				// whatever state the home folder is in.
+				if u, err := personAccount(sys, name); err != nil {
+					return nil, err
+				} else if st, err := sys.HomeState(u); err != nil {
+					return nil, err
+				} else if st.EncryptAtSignIn {
+					return &core.Plan{
+						Intents: []core.Intent{{Kind: KindHomeEncryptAtSignIn, Target: name, To: effect.Absent}},
+						Tier:    homeTier(ctx, name),
+						Done:    "Stopped waiting to encrypt " + name + "'s home folder at sign-in",
+					}, nil
+				}
 				u, st, err := movableHome(sys, a)
 				if err != nil {
 					return nil, err
@@ -313,13 +379,14 @@ func encryptionCommands(sys system.System) []*core.Command {
 				if !st.Unlocked {
 					return nil, lockedHome(name)
 				}
-				if err := readyToMove(sys, u, "decrypted"); err != nil {
+				if err := readyToMove(sys, u, "decrypted", ""); err != nil {
 					return nil, err
 				}
 				intents := deleteHomeSnapshots(st)
 				intents = append(intents, core.Intent{Kind: KindHomeEncryption, Target: name, To: effect.Is("off")})
 				return &core.Plan{
 					Intents:     intents,
+					Tier:        registry.TierSecurity,
 					Destructive: len(st.Snapshots) > 0,
 					Done:        "Turned off encryption for " + name + "'s home folder",
 					Note:        fmt.Sprintf("To encrypt it again: %s encryption on %s", core.CLIName, name),
@@ -383,7 +450,110 @@ func encryptionCommands(sys system.System) []*core.Command {
 				}, nil
 			},
 		},
+		{
+			// ut-sign-in runs this as someone signs in at the computer,
+			// when their home folder is to be encrypted then.  Its
+			// messages are for them.
+			Spec: registry.Spec{
+				Name:    "encryption sign-in",
+				Summary: "Encrypt a home folder as its owner signs in, if they asked for that",
+				Args: []registry.Arg{
+					userArg(),
+					passwordArg("the password the person signed in with"),
+				},
+				Tier: registry.TierSecurity, Changes: true, Internal: true,
+			},
+			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+				name := a.String("name")
+				u, err := personAccount(sys, name)
+				if err != nil {
+					return nil, err
+				}
+				st, err := sys.HomeState(u)
+				if err != nil {
+					return nil, err
+				}
+				if st.Encrypted || !st.EncryptAtSignIn {
+					return &core.Plan{Unchanged: "Nothing to do."}, nil
+				}
+				next := "It will be encrypted the next time you sign in."
+				cancel := fmt.Sprintf("To stop waiting to encrypt it: %s encryption off %s", core.CLIName, name)
+				if st.Problem != "" {
+					return nil, core.Usage(cancel, "Your home folder wasn't encrypted, because %s.", st.Problem)
+				}
+				if exists, _, _, err := sys.Home(u.Home); err != nil {
+					return nil, err
+				} else if !exists {
+					return nil, core.Usage(cancel, "Your home folder wasn't encrypted, because there's nothing at %s.", u.Home)
+				}
+				if len(a.String("password")) < system.MinKeyPassword {
+					return nil, core.Usage("Choose a longer one with passwd. "+next,
+						"Your home folder wasn't encrypted, because your password is shorter than the %d characters it needs.", system.MinKeyPassword)
+				}
+				if len(st.Snapshots) > 0 {
+					return nil, core.Usage(fmt.Sprintf("Delete them with '%s snapshot delete'. %s", core.CLIName, next),
+						"Your home folder wasn't encrypted, because its file system has snapshots (%s), which encrypting it would delete.", strings.Join(st.Snapshots, ", "))
+				}
+				if in, err := sys.SignedIn(u); err != nil {
+					return nil, err
+				} else if in {
+					return nil, core.Usage("It will be encrypted the next time you sign in while you aren't signed in anywhere else.",
+						"Your home folder wasn't encrypted, because you're signed in somewhere else or have programs running.")
+				}
+				if need, free, err := homeRoom(sys, u); err != nil {
+					return nil, err
+				} else if free < need {
+					return nil, core.Usage("Free up some space. "+next,
+						"Your home folder wasn't encrypted, because there isn't room to copy it: it needs about %s, and %s is free.", bytesText(need), bytesText(free))
+				}
+				return &core.Plan{
+					Intents: []core.Intent{{Kind: KindHomeEncryption, Target: name, To: effect.Is("on"), Secret: a.String("password")}},
+					Done:    "Encrypted " + name + "'s home folder at sign-in",
+				}, nil
+			},
+		},
 	}
+}
+
+// encryptAtSignIn plans a request to encrypt a home folder when its owner
+// next signs in.  The password isn't needed now: it's the one they sign
+// in with.
+func encryptAtSignIn(ctx *core.Context, sys system.System, a core.Args, u system.User, st system.HomeState) (*core.Plan, error) {
+	name := u.Name
+	if a.String("password") != "" {
+		return nil, core.Usage("Leave out --password.",
+			"--at-sign-in uses the password %s signs in with, so it doesn't take one.", name)
+	}
+	if st.EncryptAtSignIn {
+		return &core.Plan{Unchanged: fmt.Sprintf("%s's home folder is already waiting to be encrypted when they next sign in.", name)}, nil
+	}
+	if len(st.Snapshots) > 0 {
+		return nil, core.Usage(fmt.Sprintf("Delete them first: %s snapshot delete NAME", core.CLIName),
+			"%s's home folder has snapshots (%s), which encrypting it would delete.", name, strings.Join(st.Snapshots, ", "))
+	}
+	if need, free, err := homeRoom(sys, u); err != nil {
+		return nil, err
+	} else if free < need {
+		return nil, core.Usage("Free up some space first.",
+			"There isn't room to copy %s's home folder: it needs about %s, and %s is free.", name, bytesText(need), bytesText(free))
+	}
+	var note string
+	if ctx.Actor.User == name {
+		note = fmt.Sprintf("It's encrypted when you next sign in at the computer (not over SSH), with your password, which needs at least %d characters. "+
+			"That sign-in takes longer, while the files are copied. If you forget your password, the files can't be recovered.",
+			system.MinKeyPassword)
+	} else {
+		note = fmt.Sprintf("It's encrypted when %s next signs in at the computer (not over SSH), with their password, which needs at least %d characters. "+
+			"That sign-in takes longer, while the files are copied. If the password is forgotten, the files can't be recovered.",
+			name, system.MinKeyPassword)
+	}
+	note += fmt.Sprintf("\nTo stop waiting to encrypt it: %s encryption off %s", core.CLIName, name)
+	return &core.Plan{
+		Intents: []core.Intent{{Kind: KindHomeEncryptAtSignIn, Target: name, To: effect.Is("requested")}},
+		Tier:    homeTier(ctx, name),
+		Done:    "Set " + name + "'s home folder to be encrypted when they next sign in",
+		Note:    note,
+	}, nil
 }
 
 // movableHome finds a person's home folder and refuses one encryption
@@ -410,24 +580,35 @@ func movableHome(sys system.System, a core.Args) (system.User, system.HomeState,
 }
 
 // readyToMove refuses to move a home folder that is in use or won't fit.
-func readyToMove(sys system.System, u system.User, how string) error {
+// alt is another way to go about it, for when its owner is signed in.
+func readyToMove(sys system.System, u system.User, how, alt string) error {
 	in, err := sys.SignedIn(u)
 	if err != nil {
 		return err
 	}
 	if in {
-		return signedIn(u.Name, how)
+		err := signedIn(u.Name, how).(*protocol.Error)
+		if alt != "" {
+			err.Fix += "\n" + alt
+		}
+		return err
 	}
-	used, free, err := sys.HomeSpace(u)
+	need, free, err := homeRoom(sys, u)
 	if err != nil {
 		return err
 	}
-	// The files are copied, so both copies exist for a while.
-	if need := used + used/10 + 64<<20; free < need {
+	if free < need {
 		return core.Usage("Free up some space first.",
 			"There isn't room to copy %s's home folder: it needs about %s, and %s is free.", u.Name, bytesText(need), bytesText(free))
 	}
 	return nil
+}
+
+// homeRoom returns how much space moving a home folder needs, and how
+// much is free.  The files are copied, so both copies exist for a while.
+func homeRoom(sys system.System, u system.User) (need, free int64, err error) {
+	used, free, err := sys.HomeSpace(u)
+	return used + used/10 + 64<<20, free, err
 }
 
 // deleteHomeSnapshots are the steps that delete a home folder's own
@@ -499,12 +680,17 @@ func describeEncryption(s encryptionStatus) string {
 			homePaths[h.Path] = true
 			state := "not encrypted"
 			switch {
+			case h.AtSignIn:
+				state = "not encrypted; encrypts when " + h.User + " next signs in"
 			case h.Encrypted && h.Unlocked:
 				state = "encrypted, unlocked"
 			case h.Encrypted:
 				state = "encrypted, locked"
 			}
 			lines = append(lines, fmt.Sprintf("  %-16s %s", h.User, state))
+			if h.Problem != "" {
+				lines = append(lines, fmt.Sprintf("  %-16s %s", "", "Encryption can't be turned on or off: "+h.Problem+"."))
+			}
 		}
 	}
 

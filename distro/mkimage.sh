@@ -102,12 +102,15 @@ if command -v go >/dev/null 2>&1; then
 	echo ">>> Building the system services"
 	"$SRCDIR/distro/services/build.sh" -a "$ARCH" "$WORK/services"
 	mkdir -p "$ROOT/usr/local/sbin" "$ROOT/usr/local/bin" \
-	    "$ROOT/usr/local/etc/rc.d"
+	    "$ROOT/usr/local/libexec" "$ROOT/usr/local/etc/rc.d"
 	cp "$WORK/services/utd" "$ROOT/usr/local/sbin/utd"
 	cp "$WORK/services/ut" "$ROOT/usr/local/bin/ut"
+	# Run by pam_exec from /etc/pam.d/system as people sign in.
+	cp "$WORK/services/ut-sign-in" "$ROOT/usr/local/libexec/ut-sign-in"
 	cp "$SRCDIR/distro/services/rc.d/utd" "$ROOT/usr/local/etc/rc.d/utd"
 	metalog_add usr/local/sbin/utd 0555
 	metalog_add usr/local/bin/ut 0555
+	metalog_add usr/local/libexec/ut-sign-in 0555
 	metalog_add usr/local/etc/rc.d/utd 0555
 	SERVICES=yes
 else

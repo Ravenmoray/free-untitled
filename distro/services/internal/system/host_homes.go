@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,8 +83,65 @@ func (h *Host) homeFS(path string) (ds string, uid, gid int, err error) {
 	return ds, int(sys.Uid), int(sys.Gid), nil
 }
 
+// childDatasets lists the file systems directly under parent.
+func childDatasets(parent string) (map[string]bool, error) {
+	out, err := run("zfs", "list", "-H", "-o", "name", "-d", "1", parent)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		names[l] = true
+	}
+	return names, nil
+}
+
+// Moving a home folder into or out of encryption copies it to a new file
+// system named ds+".encrypting" or ds+".decrypting", sets the old one
+// aside as ds+".unencrypted" or ds+".encrypted" (a folder that isn't a
+// file system of its own becomes .NAME.unencrypted beside it), renames
+// the new one into place and deletes the old one.
+var (
+	moveCopySuffixes  = []string{".encrypting", ".decrypting"}
+	moveAsideSuffixes = []string{".unencrypted", ".encrypted"}
+)
+
+func asideFolder(root, name string) string {
+	return filepath.Join(root, "."+name+".unencrypted")
+}
+
+// moveLeftovers lists what a move that was cut off left behind.
+func moveLeftovers(children map[string]bool, ds, root, name string) []string {
+	var out []string
+	for _, suffix := range append(append([]string{}, moveCopySuffixes...), moveAsideSuffixes...) {
+		if children[ds+suffix] {
+			out = append(out, ds+suffix)
+		}
+	}
+	if _, err := os.Lstat(asideFolder(root, name)); err == nil {
+		out = append(out, asideFolder(root, name))
+	}
+	return out
+}
+
+// moveSetAside says whether a move that was cut off set the old home
+// folder aside.
+func moveSetAside(children map[string]bool, ds, root, name string) bool {
+	for _, suffix := range moveAsideSuffixes {
+		if children[ds+suffix] {
+			return true
+		}
+	}
+	return exists(asideFolder(root, name))
+}
+
 func (h *Host) HomeState(u User) (HomeState, error) {
 	st := HomeState{Path: u.Home, Snapshots: []string{}}
+	requested, err := h.encryptRequested(u)
+	if err != nil {
+		return st, err
+	}
+	st.EncryptAtSignIn = requested
 	parent, root, problem := h.homesDataset()
 	if problem != "" {
 		st.Problem = problem
@@ -96,6 +154,19 @@ func (h *Host) HomeState(u User) (HomeState, error) {
 	}
 	st.Parent = parent
 	ds := parent + "/" + u.Name
+	children, err := childDatasets(parent)
+	if err != nil {
+		return st, err
+	}
+	if left := moveLeftovers(children, ds, root, u.Name); len(left) > 0 {
+		st.Problem = fmt.Sprintf("a move into or out of encryption was cut off and left %s behind; restarting the computer tidies it up", strings.Join(left, " and "))
+		if !children[ds] && !vacant(u.Home) && moveSetAside(children, ds, root, u.Name) {
+			st.Problem = fmt.Sprintf("a move into or out of encryption was cut off and left %s behind, and %s holds files too, so it's not clear which is the home folder", strings.Join(left, " and "), u.Home)
+		}
+	}
+	if !children[ds] {
+		return st, nil
+	}
 	p, ok, err := datasetProps(ds, "encryption", "keyformat", "encryptionroot", "keystatus", "mounted", "mountpoint")
 	if err != nil || !ok {
 		return st, err
@@ -103,7 +174,9 @@ func (h *Host) HomeState(u User) (HomeState, error) {
 	st.Dataset = ds
 	st.Encrypted = p["encryption"] != "off"
 	st.Unlocked = st.Encrypted && p["keystatus"] == "available" && p["mounted"] == "yes"
+	st.EncryptAtSignIn = requested && !st.Encrypted
 	switch {
+	case st.Problem != "":
 	case st.Encrypted && (p["keyformat"] != "passphrase" || p["encryptionroot"] != ds):
 		st.Problem = "it's encrypted in a way that doesn't open with a password"
 	case p["mountpoint"] != want:
@@ -228,6 +301,9 @@ func (h *Host) EncryptHome(u User, password string) error {
 	if err := h.moveHome(u, st, password); err != nil {
 		return err
 	}
+	// It's done, so stop asking for it.  If that fails the request is
+	// ignored while the home folder is encrypted.
+	h.SetEncryptAtSignIn(u, false)
 	// Nobody is signed in to use it, so lock it.  If that fails it
 	// stays unlocked, which "encryption status" shows, until the
 	// person signs in and out or the computer restarts.
@@ -249,7 +325,160 @@ func (h *Host) DecryptHome(u User) error {
 	if err := h.readyToMove(u, st); err != nil {
 		return err
 	}
-	return h.moveHome(u, st, "")
+	if err := h.moveHome(u, st, ""); err != nil {
+		return err
+	}
+	// A request left from before it was encrypted mustn't encrypt it
+	// again.
+	return h.SetEncryptAtSignIn(u, false)
+}
+
+// requestFile is where a request to encrypt an account's home folder at
+// sign-in is kept.
+func (h *Host) requestFile(name string) (string, error) {
+	if h.HomeRequests == "" || name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return "", fmt.Errorf("can't keep a request for the account %q", name)
+	}
+	return filepath.Join(h.HomeRequests, name), nil
+}
+
+// encryptRequested reports whether there's a request to encrypt the
+// home folder at sign-in.  It holds the account's user ID, so one left
+// by a deleted account doesn't apply to a new one of the same name.
+func (h *Host) encryptRequested(u User) (bool, error) {
+	path, err := h.requestFile(u.Name)
+	if err != nil {
+		return false, nil
+	}
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return strings.TrimSpace(string(b)) == strconv.Itoa(u.UID), nil
+}
+
+func (h *Host) SetEncryptAtSignIn(u User, on bool) error {
+	path, err := h.requestFile(u.Name)
+	if err != nil {
+		return err
+	}
+	if !on {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(h.HomeRequests, 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(u.UID)+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// RepairHome tidies up after a move that was cut off.  The old home
+// folder is set aside only once the new copy is complete, and the new
+// copy takes its place in one rename.  So if the new one is in place,
+// the old one is deleted, as the move would have; if not, the old one
+// goes back, and an unfinished copy is deleted.
+func (h *Host) RepairHome(u User) (string, error) {
+	parent, root, problem := h.homesDataset()
+	if problem != "" || (u.Home != filepath.Join(h.HomeRoot, u.Name) && u.Home != filepath.Join(root, u.Name)) {
+		return "", nil
+	}
+	children, err := childDatasets(parent)
+	if err != nil {
+		return "", err
+	}
+	ds, home := parent+"/"+u.Name, filepath.Join(root, u.Name)
+	var did []string
+	destroy := func(name string) error {
+		p, _, err := datasetProps(name, "mountpoint")
+		if err != nil {
+			return err
+		}
+		if _, err := run("zfs", "destroy", name); err != nil {
+			return err
+		}
+		// Its mount point, if left behind and empty, and not the home
+		// folder's own.
+		if mp := p["mountpoint"]; strings.HasPrefix(mp, "/") && filepath.Clean(mp) != home {
+			os.Remove(mp)
+		}
+		return nil
+	}
+	for _, suffix := range moveAsideSuffixes {
+		aside := ds + suffix
+		if !children[aside] {
+			continue
+		}
+		if children[ds] {
+			if err := destroy(aside); err != nil {
+				return strings.Join(did, "; "), err
+			}
+			did = append(did, "deleted the old copy "+aside)
+			continue
+		}
+		// The move left at most an empty mount point at the home
+		// folder's path.  Anything else came after it.
+		if !vacant(home) {
+			return strings.Join(did, "; "), fmt.Errorf("%s holds files, and %s seems to be the home folder from before a move that was cut off, so it's not clear which is the home folder", home, aside)
+		}
+		if _, err := run("zfs", "rename", aside, ds); err != nil {
+			return strings.Join(did, "; "), err
+		}
+		children[ds] = true
+		did = append(did, "put the home folder back from "+aside)
+	}
+	if folder := asideFolder(root, u.Name); exists(folder) {
+		switch {
+		case children[ds]:
+			if err := removeTree(folder); err != nil {
+				return strings.Join(did, "; "), err
+			}
+			did = append(did, "deleted the old copy "+folder)
+		case vacant(home):
+			os.Remove(home)
+			if err := os.Rename(folder, home); err != nil {
+				return strings.Join(did, "; "), err
+			}
+			did = append(did, "put the home folder back from "+folder)
+		default:
+			return strings.Join(did, "; "), fmt.Errorf("%s holds files, and %s seems to be the home folder from before a move that was cut off, so it's not clear which is the home folder", home, folder)
+		}
+	}
+	for _, suffix := range moveCopySuffixes {
+		if tmp := ds + suffix; children[tmp] {
+			if err := destroy(tmp); err != nil {
+				return strings.Join(did, "; "), err
+			}
+			did = append(did, "deleted the unfinished copy "+tmp)
+		}
+	}
+	return strings.Join(did, "; "), nil
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// vacant says whether nothing is at path, or only an empty folder.
+func vacant(path string) bool {
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(path)
+	return err == nil && len(entries) == 0
 }
 
 // moveHome copies a home folder into a new file system, encrypted with
@@ -313,7 +542,7 @@ func (h *Host) moveHome(u User, st HomeState, password string) error {
 		}
 		putBack = func() error { _, err := run("zfs", "rename", aside, ds); return err }
 	} else {
-		aside = filepath.Join(filepath.Dir(u.Home), "."+u.Name+asideSuffix)
+		aside = asideFolder(filepath.Dir(u.Home), u.Name)
 		if err := os.Rename(u.Home, aside); err != nil {
 			discard()
 			return err
