@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ type Host struct {
 	// WifiState keeps forgotten Wi-Fi passwords, so forgetting a
 	// network can be undone, and the key that fingerprints them.
 	WifiState string
+	// RCDirs hold rc scripts: the base system's, then local_startup's.
+	RCDirs []string
 }
 
 // NewHost returns the running system.
@@ -50,6 +53,7 @@ func NewHost() *Host {
 		ResolvconfConf: "/etc/resolvconf.conf",
 		WPAConf:        "/etc/wpa_supplicant.conf",
 		WifiState:      "/var/db/utd/wifi",
+		RCDirs:         []string{"/etc/rc.d", "/usr/local/etc/rc.d"},
 	}
 }
 
@@ -142,7 +146,68 @@ func (h *Host) Services() ([]string, error) {
 
 var rcvarLine = regexp.MustCompile(`^([A-Za-z0-9_]+)=`)
 
+// ServiceRCVar reads the script's name= and rcvar= lines, as service -e
+// does, rather than run it: listing every service runs this for each
+// one.  It asks the script only when the lines don't say.
 func (h *Host) ServiceRCVar(name string) (string, error) {
+	for _, dir := range h.RCDirs {
+		if v, ok := scriptRCVar(filepath.Join(dir, name)); ok {
+			return v, nil
+		}
+	}
+	return askRCVar(name)
+}
+
+var shellName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// scriptRCVar finds an rc script's enable variable from its top-level
+// name= and rcvar= lines.  ok is false when the script isn't there or
+// sets rcvar some other way, such as inside a function.
+func scriptRCVar(path string) (rcvar string, ok bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	var name string
+	found, nested := false, false
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, isName := strings.CutPrefix(line, "name="); isName && name == "" {
+			name = shellValue(v)
+		} else if v, isVar := strings.CutPrefix(line, "rcvar="); isVar {
+			rcvar, found = shellValue(v), true
+		} else if strings.HasPrefix(strings.TrimSpace(line), "rcvar=") {
+			nested = true
+		}
+	}
+	if !found {
+		// No enable setting, unless one is set further in.
+		return "", !nested
+	}
+	if name != "" && shellName.MatchString(name) {
+		rcvar = strings.NewReplacer("${name}", name, "$name", name).Replace(rcvar)
+	}
+	if rcvar != "" && !shellName.MatchString(rcvar) {
+		return "", false
+	}
+	return rcvar, true
+}
+
+// shellValue is the value of a simple shell assignment: quotes taken
+// off, and a trailing comment dropped.
+func shellValue(v string) string {
+	if len(v) > 0 && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+			return v[1 : end+1]
+		}
+		return v
+	}
+	if i := strings.IndexAny(v, " \t;#"); i >= 0 {
+		v = v[:i]
+	}
+	return v
+}
+
+func askRCVar(name string) (string, error) {
 	// "service NAME rcvar" prints, for example:
 	//   # sshd
 	//   #

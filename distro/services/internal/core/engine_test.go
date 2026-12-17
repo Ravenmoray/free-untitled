@@ -259,16 +259,21 @@ func TestUsageErrors(t *testing.T) {
 	wantErr(t, call(e, root, "undo", map[string]string{"change": "99"}), protocol.ErrNotFound)
 }
 
-// Some rc scripts, such as dhclient's, fail without an interface.  The
-// list goes on without them and says which it left out.
+// Scripts with no enable setting, such as dhclient's, are left out of
+// the list, and a service whose status can't be read is named at the end
+// rather than failing the whole list.
 func TestServiceListSkipsScriptsThatNeedMore(t *testing.T) {
 	sys := system.NewFake()
+	sys.Fail["status ntpd"] = errors.New("ntpd: status failed")
 	e := newEngine(t, sys, "", policy)
 	resp := wantOK(t, call(e, root, "service list", nil))
 	if !strings.Contains(resp.Text, "sshd") {
 		t.Fatalf("sshd is missing:\n%s", resp.Text)
 	}
-	if !strings.Contains(resp.Text, "can't report on their own: dhclient") {
-		t.Fatalf("dhclient should be named as left out:\n%s", resp.Text)
+	if strings.Contains(resp.Text, "dhclient") {
+		t.Fatalf("dhclient has no enable setting, so it isn't a service to list:\n%s", resp.Text)
+	}
+	if !strings.Contains(resp.Text, "status couldn't be read: ntpd") {
+		t.Fatalf("ntpd should be named as left out:\n%s", resp.Text)
 	}
 }

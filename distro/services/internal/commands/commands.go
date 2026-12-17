@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
@@ -242,24 +243,51 @@ func serviceCommands(sys system.System) []*core.Command {
 				if err != nil {
 					return nil, err
 				}
+				// Each check runs the service's rc script, so a few
+				// run at once.
+				type row struct {
+					st   serviceStatus
+					err  error
+					skip bool
+				}
+				rows := make([]row, len(names))
+				var wg sync.WaitGroup
+				slots := make(chan struct{}, 8)
+				for i, n := range names {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						slots <- struct{}{}
+						defer func() { <-slots }()
+						// Scripts with no enable setting, such as
+						// cleartmp, are steps of starting up rather
+						// than services to turn on and off.
+						rcvar, err := sys.ServiceRCVar(n)
+						if err == nil && rcvar == "" {
+							rows[i].skip = true
+							return
+						}
+						rows[i].st, rows[i].err = status(sys, n)
+					}()
+				}
+				wg.Wait()
 				var list []serviceStatus
 				var lines, unknown []string
-				for _, n := range names {
-					st, err := status(sys, n)
-					if err != nil {
-						// Some scripts, such as dhclient's, need
-						// an interface or more to say anything.
-						unknown = append(unknown, n)
+				for i, r := range rows {
+					switch {
+					case r.skip:
+						continue
+					case r.err != nil:
+						unknown = append(unknown, names[i])
+						continue
+					case a.Bool("enabled") && !r.st.Enabled:
 						continue
 					}
-					if a.Bool("enabled") && !st.Enabled {
-						continue
-					}
-					list = append(list, st)
-					lines = append(lines, describeStatus(st))
+					list = append(list, r.st)
+					lines = append(lines, describeStatus(r.st))
 				}
 				if len(unknown) > 0 {
-					lines = append(lines, "", "Not shown, because they can't report on their own: "+strings.Join(unknown, ", "))
+					lines = append(lines, "", "Not shown, because their status couldn't be read: "+strings.Join(unknown, ", "))
 				}
 				return &core.Result{Text: strings.Join(lines, "\n"), Data: list}, nil
 			},
