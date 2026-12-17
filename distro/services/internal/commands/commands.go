@@ -23,6 +23,7 @@ func All(sys system.System) []*core.Command {
 	out = append(out, userCommands(sys)...)
 	out = append(out, networkCommands(sys)...)
 	out = append(out, wifiCommands(sys)...)
+	out = append(out, updateCommands(sys)...)
 	return out
 }
 
@@ -55,6 +56,16 @@ func systemCommands(sys system.System) []*core.Command {
 				text := fmt.Sprintf("%s\nFreeBSD:   %s (kernel %s, %s)\nHost name: %s\nUp:        %s",
 					info.Name, info.FreeBSDVersion, info.Kernel, info.Machine,
 					info.Hostname, info.Uptime)
+				// Systems not on ZFS boot environments just don't say.
+				if envs, err := sys.BootEnvs(); err == nil {
+					running, next := pendingVersion(envs)
+					if running != "" {
+						text += "\nVersion:   " + running
+					}
+					if next != "" {
+						text += fmt.Sprintf("\nRestart to start %s.", next)
+					}
+				}
 				return &core.Result{Text: text, Data: info}, nil
 			},
 		},

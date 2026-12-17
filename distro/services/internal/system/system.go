@@ -39,6 +39,7 @@ type System interface {
 
 	Users
 	Network
+	Updates
 }
 
 // Users is the part of System that manages login accounts.

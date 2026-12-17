@@ -82,6 +82,9 @@ func (e *Engine) undoCommand() *Command {
 			}
 			for i := len(c.Effects) - 1; i >= 0; i-- {
 				ef := c.Effects[i]
+				if e.effects.Kept(ef) {
+					continue
+				}
 				plan.Intents = append(plan.Intents, Intent{Kind: ef.Kind, Target: ef.Target, To: ef.Before})
 			}
 			return plan, nil
@@ -120,6 +123,9 @@ func (e *Engine) checkUnchanged(c journal.Change) error {
 	var changed []string
 	targets := map[string]bool{}
 	for _, ef := range c.Effects {
+		if e.effects.Kept(ef) {
+			continue
+		}
 		h, err := e.effects.Handler(ef.Kind)
 		if err != nil {
 			return err

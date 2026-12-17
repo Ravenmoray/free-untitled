@@ -6,7 +6,9 @@
 # -DNO_ROOT, then build the file systems from the install's METALOG.
 #
 # The root file system is ZFS, laid out like FreeBSD's own VM images,
-# because snapshots and undo depend on it.  The system services
+# because snapshots and undo depend on it.  The services' history has a
+# dataset of its own, outside the boot environments, so it stays whole
+# when an update switches the system to a new one.  The system services
 # (distro/services) are included and enabled when Go is available.
 #
 # Usage: distro/mkimage.sh [-a amd64|arm64] [-s size] [-c] output.img
@@ -177,6 +179,8 @@ echo ">>> Building the ZFS pool ($SIZE)"
     -o 'fs=zroot/usr/obj' \
     -o 'fs=zroot/var;mountpoint=/var;canmount=off' \
     -o 'fs=zroot/var/audit;setuid=off;exec=off' \
+    -o 'fs=zroot/var/db;canmount=off' \
+    -o 'fs=zroot/var/db/utd;setuid=off;exec=off' \
     -o 'fs=zroot/var/crash;setuid=off;exec=off' \
     -o 'fs=zroot/var/log;setuid=off;exec=off' \
     -o 'fs=zroot/var/mail;atime=on' \

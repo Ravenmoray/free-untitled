@@ -19,6 +19,7 @@ type Fake struct {
 	snapshots map[string]Snapshot
 	acct      fakeAccounts
 	net       fakeNet
+	upd       fakeUpdates
 	// Fail makes the named operation fail, to test rollback.
 	Fail map[string]error
 	now  func() time.Time
@@ -47,6 +48,7 @@ func NewFake() *Fake {
 		snapshots: map[string]Snapshot{},
 		acct:      newFakeAccounts(),
 		net:       newFakeNet(),
+		upd:       newFakeUpdates(),
 		Fail:      map[string]error{},
 		now:       time.Now,
 	}

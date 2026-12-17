@@ -3,6 +3,9 @@ package commands
 import (
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/system"
 )
 
 func TestIfconfigWords(t *testing.T) {
@@ -42,5 +45,17 @@ func TestIfconfigWords(t *testing.T) {
 	}
 	if got := joinIfconfig(ipv4Config{Method: "manual", Address: "10.0.0.5/8"}, others, "", inet6); got != "inet 10.0.0.5/8" {
 		t.Errorf("manual drops the IPv6 part: %q", got)
+	}
+}
+
+func TestUpdateName(t *testing.T) {
+	day := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	envs := []system.BootEnv{{Name: "default"}}
+	if got := updateName(envs, day); got != "update-2026-12-17" {
+		t.Fatalf("first: %s", got)
+	}
+	envs = append(envs, system.BootEnv{Name: "update-2026-12-17"}, system.BootEnv{Name: "update-2026-12-17-2"})
+	if got := updateName(envs, day); got != "update-2026-12-17-3" {
+		t.Fatalf("third: %s", got)
 	}
 }

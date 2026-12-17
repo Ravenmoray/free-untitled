@@ -74,6 +74,10 @@ type Plan struct {
 	// Note is shown after Done when the change is made, but not kept in
 	// history: a hint about what to do next, for example.
 	Note string
+	// Detail is shown under the steps of a dry run and after Done, but
+	// not kept in history: the packages an update installs, for
+	// example.
+	Detail string
 	// Unchanged is the message when nothing needs to change.
 	Unchanged string
 	Data      any
@@ -293,6 +297,9 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 	}
 	if req.DryRun {
 		text := "Would:\n" + bullets(steps)
+		if plan.Detail != "" {
+			text += "\n\n" + plan.Detail
+		}
 		switch needs {
 		case protocol.NeedsApproval:
 			text += "\n" + perr.Message
@@ -341,6 +348,9 @@ func (e *Engine) commit(a Actor, req protocol.Request, cmd *Command, args Args, 
 	}
 
 	text := plan.Done + "."
+	if plan.Detail != "" {
+		text += "\n\n" + plan.Detail + "\n"
+	}
 	if plan.Note != "" {
 		text += "\n" + plan.Note
 	}

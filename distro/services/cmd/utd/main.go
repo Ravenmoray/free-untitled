@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -47,6 +48,9 @@ func main() {
 	if err != nil {
 		logger.Fatalf("can't open the change history: %v", err)
 	}
+	if !*fake {
+		warnIfInsideBootEnv(logger, filepath.Dir(*journalPath))
+	}
 	policy := core.Policy{AgentUsers: set(*agentUsers), AgentNeedsApproval: set(*agentApproval)}
 	if policy.AgentUsers["root"] {
 		logger.Fatalf("the agent must not run as root")
@@ -68,5 +72,19 @@ func main() {
 	srv := &server.Server{Engine: engine, AgentUsers: policy.AgentUsers, Log: logger}
 	if err := srv.Serve(l); err != nil {
 		logger.Fatal(err)
+	}
+}
+
+// warnIfInsideBootEnv warns when the history is on the root file system.
+// An update copies the root file system to a new boot environment, so the
+// history would be copied too and the two copies would go their separate
+// ways.  distro/mkimage.sh gives it a ZFS dataset of its own.
+func warnIfInsideBootEnv(logger *log.Logger, dir string) {
+	var st, root syscall.Stat_t
+	if syscall.Stat(dir, &st) != nil || syscall.Stat("/", &root) != nil {
+		return
+	}
+	if st.Dev == root.Dev {
+		logger.Printf("warning: %s is on the root file system, so updates will split the change history between versions of the system; give it a ZFS dataset of its own", dir)
 	}
 }

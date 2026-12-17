@@ -77,6 +77,15 @@ type Destroyer interface {
 	Destroys(from, to State) bool
 }
 
+// Keeper is implemented by handlers whose effects stay when a change is
+// undone.  An update's boot environment is one: undoing the update
+// starts the previous system again and keeps the updated copy, which
+// can't be removed while it is running and can be switched back to.
+// Undo neither checks nor reverses a kept effect.
+type Keeper interface {
+	KeptOnUndo(from, to State) bool
+}
+
 // Set is the collection of handlers, by kind.
 type Set map[string]Handler
 
@@ -124,11 +133,25 @@ func (s Set) Destroys(e Effect) bool {
 	return ok && d.Destroys(e.Before, e.After)
 }
 
-// Reversible reports whether an effect can be undone.
+// Kept reports whether an effect stays when its change is undone.
+func (s Set) Kept(e Effect) bool {
+	h, err := s.Handler(e.Kind)
+	if err != nil {
+		return false
+	}
+	k, ok := h.(Keeper)
+	return ok && k.KeptOnUndo(e.Before, e.After)
+}
+
+// Reversible reports whether an effect can be undone.  A kept effect
+// doesn't stand in the way: undo leaves it as it is.
 func (s Set) Reversible(e Effect) bool {
 	h, err := s.Handler(e.Kind)
 	if err != nil {
 		return false
+	}
+	if k, ok := h.(Keeper); ok && k.KeptOnUndo(e.Before, e.After) {
+		return true
 	}
 	return h.CanRestore(e.After, e.Before)
 }

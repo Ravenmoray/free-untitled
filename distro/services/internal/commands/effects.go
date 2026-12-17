@@ -33,6 +33,9 @@ func Effects(sys system.System) effect.Set {
 		KindDNS:       dnsHandler{sys},
 		KindWifiNet:   wifiNetHandler{sys},
 		KindWifiPower: wifiPowerHandler{sys},
+
+		KindBootEnv:  bootEnvHandler{sys},
+		KindNextBoot: nextBootHandler{sys},
 	}
 }
 
