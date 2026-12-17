@@ -29,21 +29,33 @@ func (h *Host) CreateBootEnv(name string) error {
 // it, with pkg -c, so the packages and their scripts see it as the whole
 // system.  pkg may upgrade itself first and stop there, so it runs a
 // second time if updates are left.
-func (h *Host) UpgradeBootEnv(name string) error {
+//
+// Unmounting comes last, and a failure there is an error too: the copy
+// must not stay mounted, and it can't be deleted while it is.
+func (h *Host) UpgradeBootEnv(name string) (err error) {
 	out, err := run("bectl", "mount", name)
 	if err != nil {
 		return err
 	}
 	mnt := strings.TrimSpace(out)
-	defer run("bectl", "umount", name)
+	defer func() {
+		if _, uerr := run("bectl", "umount", name); uerr != nil && err == nil {
+			err = fmt.Errorf("couldn't unmount %s after updating it: %w", name, uerr)
+		}
+	}()
 	if !filepath.IsAbs(mnt) {
 		return fmt.Errorf("bectl mount printed %q, not a folder", mnt)
 	}
 	// Package scripts expect /dev.
-	if _, err := run("mount", "-t", "devfs", "devfs", filepath.Join(mnt, "dev")); err != nil {
+	dev := filepath.Join(mnt, "dev")
+	if _, err := run("mount", "-t", "devfs", "devfs", dev); err != nil {
 		return err
 	}
-	defer run("umount", filepath.Join(mnt, "dev"))
+	defer func() {
+		if _, uerr := run("umount", dev); uerr != nil && err == nil {
+			err = fmt.Errorf("couldn't unmount %s after updating: %w", dev, uerr)
+		}
+	}()
 	for range 2 {
 		if _, err := run("pkg", "-c", mnt, "upgrade", "-y"); err != nil {
 			return err
