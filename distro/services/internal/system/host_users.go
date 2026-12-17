@@ -406,9 +406,47 @@ func (h *Host) SetPassword(name, password string) error {
 	if err := CheckPassword(password); err != nil {
 		return err
 	}
+	u, ok, err := h.user(name)
+	if err != nil {
+		return err
+	}
+	var home HomeState
+	if ok && u.Person() {
+		if home, err = h.HomeState(u); err != nil {
+			return err
+		}
+	}
+	var oldHash string
+	if home.Encrypted {
+		// The home folder opens with the password, so its key changes
+		// with it, and that needs the key loaded.
+		switch {
+		case !home.Unlocked:
+			return fmt.Errorf("%s's home folder is encrypted with the current password and is locked: %w", name, ErrHomeLocked)
+		case len(password) < MinKeyPassword:
+			return fmt.Errorf("%s's home folder is encrypted with the password, so it needs at least %d characters", name, MinKeyPassword)
+		}
+		if oldHash, _, err = h.passwordHash(name); err != nil {
+			return err
+		}
+	}
 	// -h 0: read the new password from standard input and hash it in
 	// the format login.conf asks for.
-	return runIn(password+"\n", "pw", "usermod", "-n", name, "-h", "0")
+	if err := runIn(password+"\n", "pw", "usermod", "-n", name, "-h", "0"); err != nil {
+		return err
+	}
+	if !home.Encrypted {
+		return nil
+	}
+	err = runIn(password+"\n", "zfs", "change-key", "-o", "keyformat=passphrase", "-o", "keylocation=prompt", home.Dataset)
+	if err == nil {
+		return nil
+	}
+	// Put the old password back, so the password and the key stay one.
+	if rerr := runIn(oldHash+"\n", "pw", "usermod", "-n", name, "-H", "0"); rerr != nil {
+		return fmt.Errorf("couldn't change the home folder's key (%v), and putting the old password back failed too: %w", err, rerr)
+	}
+	return fmt.Errorf("couldn't change the home folder's key, so the password wasn't changed: %w", err)
 }
 
 func (h *Host) passwordFile(fingerprint string) string {
@@ -472,6 +510,11 @@ func writeFileSync(path string, b []byte, mode fs.FileMode) error {
 }
 
 func (h *Host) Home(path string) (bool, int, int, error) {
+	// A home folder that's a file system of its own exists even while
+	// it's locked, with its owner recorded on it.
+	if ds, uid, gid, err := h.homeFS(path); err != nil || ds != "" {
+		return ds != "", uid, gid, err
+	}
 	st, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, 0, 0, nil
@@ -505,6 +548,22 @@ func (h *Host) RemoveHome(path string) error {
 	if !slices.Contains(roots, parent) {
 		return fmt.Errorf("%s isn't in %s, so it won't be deleted", path, h.HomeRoot)
 	}
+	ds, uid, _, err := h.homeFS(path)
+	if err != nil {
+		return err
+	}
+	if ds != "" {
+		// A file system of its own, such as an encrypted home folder,
+		// goes with its snapshots, locked or not.
+		if err := h.removableHome(path, uid); err != nil {
+			return err
+		}
+		if _, err := run("zfs", "destroy", "-r", ds); err != nil {
+			return err
+		}
+		os.Remove(path) // the empty mount point, if it's left
+		return os.RemoveAll(h.setAsideDir(filepath.Base(path), uid))
+	}
 	st, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -516,7 +575,20 @@ func (h *Host) RemoveHome(path string) error {
 	if !ok {
 		return fmt.Errorf("can't tell who owns %s", path)
 	}
-	uid := int(sys.Uid)
+	uid = int(sys.Uid)
+	if err := h.removableHome(path, uid); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	// Whatever was set aside for the account goes with its home.
+	return os.RemoveAll(h.setAsideDir(filepath.Base(path), uid))
+}
+
+// removableHome returns why a home folder owned by uid mustn't be
+// deleted, if it mustn't.
+func (h *Host) removableHome(path string, uid int) error {
 	if !(User{UID: uid}).Person() {
 		return fmt.Errorf("%s belongs to a system account, so it won't be deleted", path)
 	}
@@ -529,11 +601,7 @@ func (h *Host) RemoveHome(path string) error {
 			return fmt.Errorf("%s belongs to %s, who still has an account", path, u.Name)
 		}
 	}
-	if err := os.RemoveAll(path); err != nil {
-		return err
-	}
-	// Whatever was set aside for the account goes with its home.
-	return os.RemoveAll(h.setAsideDir(filepath.Base(path), uid))
+	return nil
 }
 
 func (h *Host) Shells() ([]string, error) {

@@ -216,6 +216,21 @@ func (f *Fake) SetPassword(name, password string) error {
 	if _, ok := f.acct.users[name]; !ok {
 		return fmt.Errorf("pw: no such user `%s'", name)
 	}
+	// As on FreeBSD, a home folder encrypted with the password gets the
+	// new one as its key, and that needs it unlocked.
+	fh := f.fsHomes[name]
+	if fh != nil && fh.encrypted {
+		switch {
+		case !fh.unlocked:
+			return fmt.Errorf("%s's home folder is encrypted with the current password and is locked: %w", name, ErrHomeLocked)
+		case len(password) < MinKeyPassword:
+			return fmt.Errorf("%s's home folder is encrypted with the password, so it needs at least %d characters", name, MinKeyPassword)
+		}
+		if err := f.fail("rekey", name); err != nil {
+			return fmt.Errorf("couldn't change the home folder's key, so the password wasn't changed: %w", err)
+		}
+		fh.key = password
+	}
 	f.acct.hashes[name] = f.acct.hash(password)
 	return nil
 }
@@ -225,6 +240,10 @@ func (f *Fake) SetPassword(name, password string) error {
 func (f *Fake) PasswordIs(name, password string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.passwordIs(name, password)
+}
+
+func (f *Fake) passwordIs(name, password string) bool {
 	hash := f.acct.hashes[name]
 	salt, _, ok := strings.Cut(strings.TrimPrefix(hash, "$6$"), "$")
 	if !ok {
@@ -295,6 +314,7 @@ func (f *Fake) RemoveHome(path string) error {
 		}
 	}
 	delete(f.acct.homes, path)
+	delete(f.fsHomes, strings.TrimPrefix(path, "/home/"))
 	return nil
 }
 

@@ -46,6 +46,7 @@ type System interface {
 	DiskEncryption() (Encryption, error)
 
 	Users
+	Homes
 	Network
 	Updates
 }
@@ -81,7 +82,10 @@ type Users interface {
 	// fingerprint of the password hash.  The fingerprint is a hash of
 	// the salted hash: it identifies a password without revealing it.
 	Password(name string) (string, error)
-	// SetPassword sets a new password.
+	// SetPassword sets a new password.  If the account's home folder is
+	// encrypted with its password, the key changes with it, so the home
+	// folder must be unlocked; if that fails, the password stays as it
+	// was.
 	SetPassword(name, password string) error
 	// LockPassword stops an account signing in with a password, and
 	// sets the old password hash aside, so RestorePassword can put it
@@ -90,11 +94,13 @@ type Users interface {
 	// RestorePassword puts back a password hash LockPassword set aside.
 	RestorePassword(name, fingerprint string) error
 
-	// Home reports whether a home folder exists and who owns it.
+	// Home reports whether a home folder exists and who owns it, even
+	// while it's encrypted and locked.
 	Home(path string) (exists bool, uid, gid int, err error)
 	// RemoveHome deletes a home folder and everything in it.  It only
 	// deletes a real folder directly under /home whose owner is a
-	// person's user ID that no account has any more.
+	// person's user ID that no account has any more.  A home folder
+	// that is a file system of its own is destroyed with its snapshots.
 	RemoveHome(path string) error
 
 	// Shells lists the login shells in /etc/shells.

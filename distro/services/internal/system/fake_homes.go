@@ -1,0 +1,184 @@
+package system
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// fakeHome is a home folder that is a file system of its own.
+type fakeHome struct {
+	encrypted bool
+	key       string // the password it's encrypted with
+	unlocked  bool
+}
+
+func (f *Fake) HomeState(u User) (HomeState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("homestate", u.Name); err != nil {
+		return HomeState{}, err
+	}
+	st := HomeState{Path: u.Home, Snapshots: []string{}}
+	if u.Home != "/home/"+u.Name {
+		st.Problem = fmt.Sprintf("only a home folder in /home named after its account can be, and %s's is %s", u.Name, u.Home)
+		return st, nil
+	}
+	st.Parent = "zroot/home"
+	if fh, ok := f.fsHomes[u.Name]; ok {
+		st.Dataset = st.Parent + "/" + u.Name
+		st.Encrypted = fh.encrypted
+		st.Unlocked = fh.encrypted && fh.unlocked
+		st.Snapshots = f.homeSnapshots(u.Name)
+	}
+	return st, nil
+}
+
+// homeSnapshots lists the snapshots of a home folder's file system; f.mu
+// is held.
+func (f *Fake) homeSnapshots(name string) []string {
+	out := []string{}
+	for s := range f.snapshots {
+		if strings.HasPrefix(s, "zroot/home/"+name+"@") {
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (f *Fake) HomeSpace(u User) (int64, int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.homeUsed, f.homeFree, nil
+}
+
+func (f *Fake) SignedIn(u User) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.signedIn[u.Name], nil
+}
+
+// readyToMove is Host.readyToMove; f.mu is held.
+func (f *Fake) readyToMove(u User) error {
+	if _, ok := f.acct.homes[u.Home]; !ok {
+		return fmt.Errorf("%s doesn't exist", u.Home)
+	}
+	if len(f.homeSnapshots(u.Name)) > 0 {
+		return errors.New("its file system has snapshots")
+	}
+	if f.signedIn[u.Name] {
+		return &SignedInError{Name: u.Name}
+	}
+	return nil
+}
+
+func (f *Fake) EncryptHome(u User, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if fh := f.fsHomes[u.Name]; fh != nil && fh.encrypted {
+		return nil
+	}
+	if err := f.readyToMove(u); err != nil {
+		return err
+	}
+	if len(password) < MinKeyPassword {
+		return fmt.Errorf("the password is shorter than %d characters, the least ZFS takes", MinKeyPassword)
+	}
+	if !f.passwordIs(u.Name, password) {
+		return &WrongPasswordError{Name: u.Name}
+	}
+	if err := f.fail("encrypt", u.Name); err != nil {
+		return err
+	}
+	f.fsHomes[u.Name] = &fakeHome{encrypted: true, key: password}
+	return nil
+}
+
+func (f *Fake) DecryptHome(u User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fh := f.fsHomes[u.Name]
+	if fh == nil || !fh.encrypted {
+		return nil
+	}
+	if !fh.unlocked {
+		return ErrHomeLocked
+	}
+	if err := f.readyToMove(u); err != nil {
+		return err
+	}
+	if err := f.fail("decrypt", u.Name); err != nil {
+		return err
+	}
+	f.fsHomes[u.Name] = &fakeHome{}
+	return nil
+}
+
+func (f *Fake) UnlockHome(u User, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fh := f.fsHomes[u.Name]
+	switch {
+	case fh == nil || !fh.encrypted:
+		return errors.New("the home folder isn't encrypted")
+	case fh.unlocked:
+		return nil
+	case fh.key != password:
+		return &WrongPasswordError{Name: u.Name}
+	}
+	fh.unlocked = true
+	return nil
+}
+
+func (f *Fake) LockHome(u User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fh := f.fsHomes[u.Name]
+	switch {
+	case fh == nil || !fh.encrypted:
+		return errors.New("the home folder isn't encrypted")
+	case fh.unlocked && f.signedIn[u.Name]:
+		return errors.New("the home folder is in use")
+	}
+	fh.unlocked = false
+	return nil
+}
+
+// SetSignedIn says whether a person is signed in.
+func (f *Fake) SetSignedIn(name string, in bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.signedIn[name] = in
+}
+
+// SnapshotHome makes a person's home folder a file system of its own, if
+// it isn't one, and snapshots it as zroot/home/NAME@snap.
+func (f *Fake) SnapshotHome(name, snap string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fsHomes[name] == nil {
+		f.fsHomes[name] = &fakeHome{}
+	}
+	full := "zroot/home/" + name + "@" + snap
+	f.snapshots[full] = Snapshot{Name: full, Created: f.now().UTC().Truncate(time.Second)}
+}
+
+// SetHomeSpace sets what HomeSpace reports.
+func (f *Fake) SetHomeSpace(used, free int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.homeUsed, f.homeFree = used, free
+}
+
+// HomeKey returns the password a home folder is encrypted with.
+func (f *Fake) HomeKey(name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if fh := f.fsHomes[name]; fh != nil {
+		return fh.key
+	}
+	return ""
+}

@@ -21,6 +21,10 @@ type Fake struct {
 	net       fakeNet
 	upd       fakeUpdates
 	enc       *Encryption
+	fsHomes   map[string]*fakeHome // account name -> its home folder's file system
+	signedIn  map[string]bool
+	homeUsed  int64
+	homeFree  int64
 	// Fail makes the named operation fail, to test rollback.
 	Fail map[string]error
 	now  func() time.Time
@@ -51,6 +55,10 @@ func NewFake() *Fake {
 		acct:      newFakeAccounts(),
 		net:       newFakeNet(),
 		upd:       newFakeUpdates(),
+		fsHomes:   map[string]*fakeHome{},
+		signedIn:  map[string]bool{},
+		homeUsed:  1 << 20,
+		homeFree:  10 << 30,
 		Fail:      map[string]error{},
 		now:       time.Now,
 	}

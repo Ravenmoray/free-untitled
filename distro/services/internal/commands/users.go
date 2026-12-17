@@ -340,6 +340,24 @@ func keepAdmins(sys system.System) core.Guard {
 	}
 }
 
+// passwordOpensHome checks a new password for an account whose home
+// folder may be encrypted with its password, and returns a note to show.
+func passwordOpensHome(sys system.System, u system.User, password string) (string, error) {
+	st, err := sys.HomeState(u)
+	if err != nil || !st.Encrypted {
+		return "", err
+	}
+	switch {
+	case !st.Unlocked:
+		return "", core.Usage(fmt.Sprintf("Unlock it first with the current password: %s encryption unlock %s", core.CLIName, u.Name),
+			"%s's home folder is encrypted with their current password and is locked, so the new password couldn't open it.", u.Name)
+	case len(password) < system.MinKeyPassword:
+		return "", core.Usage("",
+			"%s's home folder is encrypted with their password, so it needs at least %d characters.", u.Name, system.MinKeyPassword)
+	}
+	return fmt.Sprintf("%s's home folder is encrypted with the password, so it opens with the new one now.", u.Name), nil
+}
+
 func checkFullName(s string) error {
 	if s == "" || len(s) > 128 || strings.ContainsAny(s, ":,\n\r\t\x00") {
 		return core.Usage("Use up to 128 characters, without colons, commas or line breaks.",
@@ -365,6 +383,10 @@ type userInfo struct {
 	Person   bool     `json:"person"`
 	Password string   `json:"password,omitempty"` // set, locked or none
 	Groups   []string `json:"groups,omitempty"`
+	// HomeEncrypted and HomeUnlocked say whether the home folder is
+	// encrypted with the password, and whether it's unlocked now.
+	HomeEncrypted bool `json:"home_encrypted"`
+	HomeUnlocked  bool `json:"home_unlocked,omitempty"`
 }
 
 func infoOf(u system.User, adminList []string) userInfo {
@@ -451,10 +473,24 @@ func userCommands(sys system.System) []*core.Command {
 				if info.Groups, err = sys.MemberOf(name); err != nil {
 					return nil, err
 				}
+				home := u.Home
+				if u.Person() {
+					st, err := sys.HomeState(u)
+					if err != nil {
+						return nil, err
+					}
+					info.HomeEncrypted, info.HomeUnlocked = st.Encrypted, st.Unlocked
+					switch {
+					case st.Encrypted && st.Unlocked:
+						home += " (encrypted, unlocked)"
+					case st.Encrypted:
+						home += " (encrypted, locked)"
+					}
+				}
 				yes := map[bool]string{true: "yes", false: "no"}
 				signIn := map[string]string{"set": "with a password", "locked": "no (no password set)", "none": "without a password"}[info.Password]
 				text := fmt.Sprintf("%s (%s)\nUser ID:        %d\nHome folder:    %s\nShell:          %s\nAdministrator:  %s\nCan sign in:    %s",
-					u.FullName, u.Name, u.UID, u.Home, u.Shell, yes[info.Admin], signIn)
+					u.FullName, u.Name, u.UID, home, u.Shell, yes[info.Admin], signIn)
 				if len(info.Groups) > 0 {
 					text += "\nGroups:         " + strings.Join(info.Groups, ", ")
 				}
@@ -540,6 +576,16 @@ func userCommands(sys system.System) []*core.Command {
 				if reuse {
 					done += ", using the home folder already at " + home
 				}
+				if hasPW && reuse {
+					st, err := sys.HomeState(system.User{Name: name, UID: uid, GID: gid, Home: home})
+					if err != nil {
+						return nil, err
+					}
+					if st.Encrypted && !st.Unlocked {
+						return nil, core.Usage(fmt.Sprintf("Add the account without a password, unlock the home folder with the password it had (%s encryption unlock %s), then set a new one.", core.CLIName, name),
+							"The home folder at %s is encrypted with the password the account had before, and is locked.", home)
+					}
+				}
 				if hasPW {
 					// Secrets go last; see core.Engine.commit.
 					intents = append(intents, core.Intent{Kind: KindPassword, Target: name, To: newPassword, Secret: pw})
@@ -615,15 +661,21 @@ func userCommands(sys system.System) []*core.Command {
 			},
 			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
 				name := a.String("name")
-				if _, err := personAccount(sys, name); err != nil {
+				u, err := personAccount(sys, name)
+				if err != nil {
 					return nil, err
 				}
 				if err := checkPassword(a.String("password")); err != nil {
 					return nil, err
 				}
+				note, err := passwordOpensHome(sys, u, a.String("password"))
+				if err != nil {
+					return nil, err
+				}
 				return &core.Plan{
 					Intents: []core.Intent{{Kind: KindPassword, Target: name, To: newPassword, Secret: a.String("password")}},
 					Done:    "Set a new password for " + name,
+					Note:    note,
 				}, nil
 			},
 		},
