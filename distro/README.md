@@ -76,19 +76,30 @@ ZFS, with the system services running.  They have no root password:
 they are for testing.  In QEMU:
 
 ```sh
-qemu-system-x86_64 -nodefaults -m 4096 -display none -serial mon:stdio \
+qemu-system-x86_64 -nodefaults -no-reboot -m 4096 \
+    -display none -serial mon:stdio \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive file=../images/untitled-amd64.img,format=raw,if=virtio \
     -netdev user,id=n0 -device e1000,netdev=n0
 ```
 
-`-nodefaults` leaves out QEMU's empty IDE CD-ROM.  Without KVM, probing
-it after a restart has stalled the root mount for half an hour and
-more in testing, which looks like a hang after "Trying to mount root".
+Without KVM, start a new QEMU for every boot: with `-no-reboot`, QEMU
+exits when the system restarts instead of resetting it.  QEMU's
+software emulator (TCG) keeps the code it translated during one boot
+across a reset.  When the next boot keeps writing to memory that held
+some of that code, such as a thread's stack, each of those writes takes
+a slow path until QEMU happens to flush its cache.  The restart then
+crawls for minutes, in the firmware, the loader or the kernel, and most
+often looks like a hang after "Trying to mount root".  An empty IDE
+CD-ROM makes it worse: its commands time out while the system crawls,
+and ata(4) resets and probes it again and again, which stretched the
+root mount past half an hour in testing.  `-nodefaults` leaves the
+CD-ROM out.  None of this applies with KVM, which doesn't translate
+code.
 
 ```sh
 cp /usr/share/AAVMF/AAVMF_VARS.fd ../images/arm64-vars.fd   # once
-qemu-system-aarch64 -M virt -cpu cortex-a72 -m 4096 -nographic \
+qemu-system-aarch64 -M virt -cpu cortex-a72 -no-reboot -m 4096 -nographic \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
     -drive if=pflash,format=raw,file=../images/arm64-vars.fd \
     -drive file=../images/untitled-arm64.img,format=raw,if=none,id=d0 \
