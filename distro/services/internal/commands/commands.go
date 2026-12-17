@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -118,7 +119,10 @@ type serviceStatus struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 	Running bool   `json:"running"`
-	RCVar   string `json:"rcvar,omitempty"`
+	// Task is true for a startup task, which runs once when the computer
+	// starts rather than staying running.
+	Task  bool   `json:"task,omitempty"`
+	RCVar string `json:"rcvar,omitempty"`
 }
 
 func serviceArg() registry.Arg {
@@ -152,6 +156,9 @@ func status(sys system.System, name string) (serviceStatus, error) {
 		st.Enabled = set && isYes(v)
 	}
 	st.Running, err = sys.ServiceRunning(name)
+	if errors.Is(err, system.ErrNoStatus) {
+		st.Task, err = true, nil
+	}
 	return st, err
 }
 
@@ -168,7 +175,10 @@ func describeStatus(st serviceStatus) string {
 	if st.Enabled {
 		enabled = "enabled"
 	}
-	if st.Running {
+	switch {
+	case st.Task:
+		running = "runs once at startup"
+	case st.Running:
 		running = "running"
 	}
 	return fmt.Sprintf("%-20s %-9s %s", st.Name, enabled, running)
@@ -223,6 +233,9 @@ func serviceCommands(sys system.System) []*core.Command {
 				name := a.String("name")
 				if _, err := lookupService(sys, name); err != nil {
 					return nil, err
+				}
+				if st, err := status(sys, name); err == nil && st.Task {
+					return nil, core.Usage("", "%s runs once when the computer starts and doesn't keep running, so there's nothing to %s.", name, verb)
 				}
 				to := effect.Absent
 				if on {
@@ -285,7 +298,7 @@ func serviceCommands(sys system.System) []*core.Command {
 				}
 				wg.Wait()
 				var list []serviceStatus
-				var lines, unknown []string
+				var lines, tasks, unknown []string
 				for i, r := range rows {
 					switch {
 					case r.skip:
@@ -297,7 +310,16 @@ func serviceCommands(sys system.System) []*core.Command {
 						continue
 					}
 					list = append(list, r.st)
+					if r.st.Task {
+						tasks = append(tasks, r.st.Name)
+						continue
+					}
 					lines = append(lines, describeStatus(r.st))
+				}
+				// Startup tasks have nothing to start or stop, so they
+				// go after the services, by name only.
+				if len(tasks) > 0 {
+					lines = append(lines, "", "Run once at startup: "+strings.Join(tasks, ", "))
 				}
 				if len(unknown) > 0 {
 					lines = append(lines, "", "Not shown, because their status couldn't be read: "+strings.Join(unknown, ", "))

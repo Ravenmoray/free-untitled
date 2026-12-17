@@ -233,10 +233,22 @@ func (h *Host) ServiceRunning(name string) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
+	var ce *CommandError
+	if errors.As(err, &ce) && noStatus(ce.Message) {
+		return false, ErrNoStatus
+	}
 	if exitCode(err) == 1 {
 		return false, nil
 	}
 	return false, err
+}
+
+// noStatus reports whether an rc script's error says it has no status
+// command.  rc.subr only offers status for scripts that run a process;
+// for the others it says the directive is unknown and prints its usage,
+// and also exits 1.
+func noStatus(stderr string) bool {
+	return strings.Contains(stderr, "unknown directive 'status'")
 }
 
 func (h *Host) StartService(name string) error {

@@ -316,3 +316,37 @@ func TestStopWaitsForChange(t *testing.T) {
 	// Reading still works.
 	wantOK(t, call(e, alice, "service status", map[string]string{"name": "ntpd"}))
 }
+
+// Startup tasks such as netif run once when the computer starts.  They
+// have no status, so they're listed apart and can't be started or
+// stopped.
+func TestStartupTasks(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+
+	resp := wantOK(t, call(e, alice, "service list", nil))
+	if !strings.Contains(resp.Text, "\nRun once at startup: motd, netif") {
+		t.Fatalf("list:\n%s", resp.Text)
+	}
+	for _, line := range strings.Split(resp.Text, "\n") {
+		if strings.HasPrefix(line, "netif ") || strings.HasPrefix(line, "motd ") {
+			t.Fatalf("startup tasks should be listed apart:\n%s", resp.Text)
+		}
+	}
+	resp = wantOK(t, call(e, alice, "service list", map[string]string{"enabled": "true"}))
+	if !strings.Contains(resp.Text, "Run once at startup: netif") || strings.Contains(resp.Text, "motd") {
+		t.Fatalf("enabled list:\n%s", resp.Text)
+	}
+	resp = wantOK(t, call(e, alice, "service status", map[string]string{"name": "netif"}))
+	if !strings.Contains(resp.Text, "enabled   runs once at startup") {
+		t.Fatalf("status: %q", resp.Text)
+	}
+	for _, verb := range []string{"start", "stop"} {
+		resp = wantErr(t, call(e, root, "service "+verb, map[string]string{"name": "netif"}), protocol.ErrUsage)
+		if !strings.Contains(resp.Error.Message, "nothing to "+verb) {
+			t.Fatalf("%s: %q", verb, resp.Error.Message)
+		}
+	}
+	// Enabling and disabling still works: it decides whether it runs.
+	wantOK(t, call(e, root, "service disable", map[string]string{"name": "netif"}))
+}

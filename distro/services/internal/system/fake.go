@@ -30,7 +30,7 @@ type Fake struct {
 // accounts, root and an administrator called ada; and wired and Wi-Fi
 // networking.
 func NewFake() *Fake {
-	rc := map[string]string{"hostname": "untitled", "syslogd_enable": "YES", "cron_enable": "YES"}
+	rc := map[string]string{"hostname": "untitled", "syslogd_enable": "YES", "cron_enable": "YES", "netif_enable": "YES"}
 	for k, v := range fakeRC {
 		rc[k] = v
 	}
@@ -40,7 +40,8 @@ func NewFake() *Fake {
 		rcvars: map[string]string{
 			"sshd": "sshd_enable", "ntpd": "ntpd_enable",
 			"cron": "cron_enable", "syslogd": "syslogd_enable",
-			"motd": "update_motd",
+			// Startup tasks: they run once and have no status.
+			"motd": "update_motd", "netif": "netif_enable",
 			// Like FreeBSD's: no enable setting, and it needs an
 			// interface to say whether it's running.
 			"dhclient": "",
@@ -128,6 +129,9 @@ func (f *Fake) ServiceRCVar(name string) (string, error) {
 
 var errNoInterface = fmt.Errorf("/etc/rc.d/dhclient: ERROR: /etc/rc.d/dhclient: no interface specified")
 
+// fakeTasks are the fake's startup tasks.
+var fakeTasks = map[string]bool{"motd": true, "netif": true}
+
 func (f *Fake) ServiceRunning(name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -136,6 +140,9 @@ func (f *Fake) ServiceRunning(name string) (bool, error) {
 	}
 	if err := f.fail("status", name); err != nil {
 		return false, err
+	}
+	if fakeTasks[name] {
+		return false, ErrNoStatus
 	}
 	return f.running[name], nil
 }

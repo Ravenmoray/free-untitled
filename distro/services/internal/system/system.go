@@ -3,7 +3,10 @@
 // tools; Fake keeps everything in memory for tests and demonstrations.
 package system
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // System is everything the services need from the operating system.
 type System interface {
@@ -21,6 +24,9 @@ type System interface {
 	// ServiceRCVar returns the rc.conf variable that enables a service,
 	// such as sshd_enable, or "" if it has none.
 	ServiceRCVar(name string) (string, error)
+	// ServiceRunning reports whether a service is running.  It returns
+	// ErrNoStatus for a startup task, such as netif, which runs once and
+	// doesn't keep running.
 	ServiceRunning(name string) (bool, error)
 	StartService(name string) error
 	StopService(name string) error
@@ -133,3 +139,7 @@ type Info struct {
 	Machine        string        `json:"machine"`
 	Uptime         time.Duration `json:"uptime_ns"`
 }
+
+// ErrNoStatus means a service is a startup task: its script runs once
+// when the computer starts and has no process to check on.
+var ErrNoStatus = errors.New("the service runs once at startup and has no status")

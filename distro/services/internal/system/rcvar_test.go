@@ -68,3 +68,15 @@ func TestShellValue(t *testing.T) {
 		}
 	}
 }
+
+func TestNoStatus(t *testing.T) {
+	// What "service netif onestatus" prints on FreeBSD 15.2.
+	netif := "/etc/rc.d/netif: unknown directive 'status'.\n" +
+		"Usage: /etc/rc.d/netif [fast|force|one|quiet](start|stop|restart|rcvar|enable|disable|delete|enabled|describe|extracommands|cloneup|clonedown|clear|restart|vnet)"
+	if !noStatus(netif) {
+		t.Error("netif has no status")
+	}
+	if noStatus("ntpd is not running.") {
+		t.Error("ntpd has a status; it's just stopped")
+	}
+}
