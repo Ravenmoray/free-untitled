@@ -324,6 +324,29 @@ is_key_loaded(pam_handle_t *pamh, const char *ds_name)
 	return (keystatus != ZFS_KEYSTATUS_UNAVAILABLE);
 }
 
+/*
+ * Whether ds_name is a home folder this module can unlock: a file system
+ * encrypted with a passphrase of its own.  Any other home folder, such as
+ * one that isn't encrypted, is left alone, so that signing out doesn't
+ * unmount it and signing in doesn't fail to mount it again.
+ */
+static boolean_t
+is_encrypted_home(const char *ds_name)
+{
+	zfs_handle_t *ds = zfs_open(g_zfs, ds_name, ZFS_TYPE_FILESYSTEM);
+	if (ds == NULL) {
+		return (B_FALSE);
+	}
+	boolean_t is_root = B_FALSE;
+	boolean_t ret = zfs_is_encrypted(ds) &&
+	    zfs_prop_get_int(ds, ZFS_PROP_KEYFORMAT) ==
+	    ZFS_KEYFORMAT_PASSPHRASE &&
+	    zfs_crypto_get_encryption_root(ds, &is_root, NULL) == 0 &&
+	    is_root;
+	zfs_close(ds);
+	return (ret);
+}
+
 static int
 change_key(pam_handle_t *pamh, const char *ds_name,
     const char *passphrase)
@@ -529,8 +552,8 @@ mount_dataset(zfs_handle_t *zhp, void *data)
 	ret = zfs_mount(zhp, NULL, 0);
 	if (ret) {
 		pam_syslog(pamh, LOG_ERR,
-		    "zfs_mount failed for %s with: %d", zfs_get_name(zhp),
-		    ret);
+		    "zfs_mount failed for %s: %s", zfs_get_name(zhp),
+		    libzfs_error_description(g_zfs));
 		return (ret);
 	}
 
@@ -585,8 +608,8 @@ umount_dataset(zfs_handle_t *zhp, void *data)
 	ret = zfs_unmount(zhp, NULL, target->force_unmount ? MS_FORCE : 0);
 	if (ret) {
 		pam_syslog(pamh, LOG_ERR,
-		    "zfs_unmount failed for %s with: %d", zfs_get_name(zhp),
-		    ret);
+		    "zfs_unmount failed for %s: %s", zfs_get_name(zhp),
+		    libzfs_error_description(g_zfs));
 		return (ret);
 	}
 
@@ -860,12 +883,6 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags,
 		return (PAM_SERVICE_ERR);
 	}
 
-	const pw_password_t *token = pw_fetch_lazy(pamh,
-	    PAM_AUTHTOK, PASSWORD_VAR_NAME);
-	if (token == NULL) {
-		zfs_key_config_free(&config);
-		return (PAM_AUTH_ERR);
-	}
 	if (pam_zfs_init(pamh) != 0) {
 		zfs_key_config_free(&config);
 		return (PAM_SERVICE_ERR);
@@ -875,6 +892,20 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags,
 		pam_zfs_free();
 		zfs_key_config_free(&config);
 		return (PAM_SERVICE_ERR);
+	}
+	if (!is_encrypted_home(dataset)) {
+		free(dataset);
+		pam_zfs_free();
+		zfs_key_config_free(&config);
+		return (PAM_IGNORE);
+	}
+	const pw_password_t *token = pw_fetch_lazy(pamh,
+	    PAM_AUTHTOK, PASSWORD_VAR_NAME);
+	if (token == NULL) {
+		free(dataset);
+		pam_zfs_free();
+		zfs_key_config_free(&config);
+		return (PAM_AUTH_ERR);
 	}
 	if (decrypt_mount(pamh, &config, dataset, token->value, B_TRUE) == -1) {
 		free(dataset);
@@ -927,6 +958,12 @@ pam_sm_chauthtok(pam_handle_t *pamh, int flags,
 			pam_zfs_free();
 			zfs_key_config_free(&config);
 			return (PAM_SERVICE_ERR);
+		}
+		if (!is_encrypted_home(dataset)) {
+			free(dataset);
+			pam_zfs_free();
+			zfs_key_config_free(&config);
+			return (PAM_IGNORE);
 		}
 		if (!old_token) {
 			pam_syslog(pamh, LOG_ERR,
@@ -1019,12 +1056,6 @@ pam_sm_open_session(pam_handle_t *pamh, int flags,
 		return (PAM_SUCCESS);
 	}
 
-	const pw_password_t *token = pw_get(pamh,
-	    PAM_AUTHTOK, PASSWORD_VAR_NAME);
-	if (token == NULL) {
-		zfs_key_config_free(&config);
-		return (PAM_SESSION_ERR);
-	}
 	if (pam_zfs_init(pamh) != 0) {
 		zfs_key_config_free(&config);
 		return (PAM_SERVICE_ERR);
@@ -1034,6 +1065,20 @@ pam_sm_open_session(pam_handle_t *pamh, int flags,
 		pam_zfs_free();
 		zfs_key_config_free(&config);
 		return (PAM_SERVICE_ERR);
+	}
+	if (!is_encrypted_home(dataset)) {
+		free(dataset);
+		pam_zfs_free();
+		zfs_key_config_free(&config);
+		return (PAM_SUCCESS);
+	}
+	const pw_password_t *token = pw_get(pamh,
+	    PAM_AUTHTOK, PASSWORD_VAR_NAME);
+	if (token == NULL) {
+		free(dataset);
+		pam_zfs_free();
+		zfs_key_config_free(&config);
+		return (PAM_SESSION_ERR);
 	}
 	if (decrypt_mount(pamh, &config, dataset,
 	    token->value, B_FALSE) == -1) {
@@ -1089,6 +1134,12 @@ pam_sm_close_session(pam_handle_t *pamh, int flags,
 			pam_zfs_free();
 			zfs_key_config_free(&config);
 			return (PAM_SESSION_ERR);
+		}
+		if (!is_encrypted_home(dataset)) {
+			free(dataset);
+			pam_zfs_free();
+			zfs_key_config_free(&config);
+			return (PAM_SUCCESS);
 		}
 		if (unmount_unload(pamh, dataset, &config) == -1) {
 			free(dataset);
