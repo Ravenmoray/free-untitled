@@ -133,11 +133,18 @@ if [ -n "$SERVICES" ]; then
 fi
 echo 'zfs_load="YES"' > "$ROOT/boot/loader.conf"
 if [ -n "$SERIAL" ]; then
+	# The kernel uses both consoles, serial first.
 	cat >> "$ROOT/boot/loader.conf" <<-EOF
 	boot_multicons="YES"
 	boot_serial="YES"
-	console="comconsole,vidconsole"
 	EOF
+	# So do the BIOS boot blocks and loader.  The UEFI loader finds the
+	# serial port itself when the firmware uses it, as virtual machines'
+	# firmware does.  console= in loader.conf can't serve both: the two
+	# loaders have different consoles, and a name one of them lacks is
+	# reported as an error at every menu redraw.
+	echo "-Dh" > "$ROOT/boot.config"
+	metalog_add boot.config
 fi
 # growfs(7) only runs on the first boot.
 : > "$ROOT/firstboot"

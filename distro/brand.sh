@@ -37,6 +37,12 @@ lua_lettering()
 	}'
 }
 
+# A Lua string literal.
+lua_string()
+{
+	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
 header()
 {
 	cat <<-EOF
@@ -54,7 +60,9 @@ header()
 	header
 	printf 'return {\n\tbrand = {\n\t\tascii = {\n\t\t\timage = {\n'
 	lua_lettering "$DISTRO_NAME"
-	printf '\t\t\t},\n\t\t\trequires_color = false,\n\t\t},\n\t},\n}\n'
+	printf '\t\t\t},\n\t\t\trequires_color = false,\n\t\t},\n'
+	printf '\t\ttitle = %s,\n' "$(lua_string "Welcome to $DISTRO_NAME")"
+	printf '\t},\n}\n'
 } > "$OUT/gfx-distro.lua.tmp"
 mv "$OUT/gfx-distro.lua.tmp" "$OUT/gfx-distro.lua"
 
@@ -64,7 +72,9 @@ mv "$OUT/gfx-distro.lua.tmp" "$OUT/gfx-distro.lua"
 	printf 'return {\n\tbrand = {\n\t\tascii = {\n\t\t\timage = {\n'
 	lua_lettering "$DISTRO_NAME Installer" 2>/dev/null ||
 	    lua_lettering "$DISTRO_NAME"
-	printf '\t\t\t},\n\t\t\trequires_color = false,\n\t\t},\n\t},\n}\n'
+	printf '\t\t\t},\n\t\t\trequires_color = false,\n\t\t},\n'
+	printf '\t\ttitle = %s,\n' "$(lua_string "Welcome to $DISTRO_NAME")"
+	printf '\t},\n}\n'
 } > "$OUT/gfx-distro-install.lua.tmp"
 mv "$OUT/gfx-distro-install.lua.tmp" "$OUT/gfx-distro-install.lua"
 

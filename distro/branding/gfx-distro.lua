@@ -16,5 +16,6 @@ return {
 			},
 			requires_color = false,
 		},
+		title = "Welcome to Untitled",
 	},
 }

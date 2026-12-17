@@ -319,8 +319,11 @@ local function drawbox()
 	local x = menu_position.x - 3
 	local y = menu_position.y - 1
 	local w = frame_size.w
+	-- A brand may give the title, as a distribution's does.
+	local branddef = getBranddef(loader.getenv("loader_brand")) or
+	    getBranddef(drawer.default_brand)
 	local menu_header = loader.getenv("loader_menu_title") or
-	    "Welcome to FreeBSD"
+	    (branddef and branddef.title) or "Welcome to FreeBSD"
 	local menu_header_align = loader.getenv("loader_menu_title_align")
 	local menu_header_x
 
