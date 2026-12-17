@@ -24,10 +24,14 @@ load_rc_config $name
 : ${utd_agent_needs_approval:=""}
 : ${utd_flags:=""}
 
+# daemon(8) supervises utd and restarts it if it dies.  The pid file
+# holds the supervisor's pid, so stopping ends the supervisor, which
+# stops utd: with utd's own pid there, stop would only kill utd, the
+# supervisor would start it again, and the next start would fail.
+# (Don't name a variable utd_program: rc.subr would run it as the command.)
 pidfile="/var/run/${name}.pid"
-procname="/usr/local/sbin/${name}"
 command="/usr/sbin/daemon"
-command_args="-r -S -T ${name} -p ${pidfile} ${procname}"
+command_args="-r -S -T ${name} -t ${name} -P ${pidfile} /usr/local/sbin/${name}"
 if [ -n "${utd_agent_users}" ]; then
 	command_args="${command_args} -agent-users ${utd_agent_users}"
 fi
@@ -35,5 +39,17 @@ if [ -n "${utd_agent_needs_approval}" ]; then
 	command_args="${command_args} -agent-needs-approval ${utd_agent_needs_approval}"
 fi
 command_args="${command_args} ${utd_flags}"
+start_postcmd="utd_wait"
+
+# Wait for utd to take calls, so a command run right after starting it
+# works.  Give up quietly after ten seconds; utd logs why it didn't start.
+utd_wait()
+{
+	local i=0
+	while [ ! -S /var/run/utd.sock ] && [ $i -lt 50 ]; do
+		sleep 0.2
+		i=$((i + 1))
+	done
+}
 
 run_rc_command "$1"

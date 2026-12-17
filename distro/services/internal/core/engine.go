@@ -107,6 +107,7 @@ type Policy struct {
 // Engine runs commands.
 type Engine struct {
 	mu       sync.Mutex // serializes changes
+	stopped  bool       // set by Stop, under mu
 	commands map[string]*Command
 	effects  effect.Set
 	journal  *journal.Journal
@@ -125,6 +126,15 @@ type Guard func(effects []effect.Effect) error
 
 // Guard adds guards, which every change must pass.
 func (e *Engine) Guard(g ...Guard) { e.guards = append(e.guards, g...) }
+
+// Stop waits for the change in progress, if any, to finish, and refuses
+// changes from then on.  utd calls it before it exits, so stopping it
+// never leaves a change half made or made but missing from history.
+func (e *Engine) Stop() {
+	e.mu.Lock()
+	e.stopped = true
+	e.mu.Unlock()
+}
 
 // New returns an engine with the built-in history and undo commands.
 func New(j *journal.Journal, effects effect.Set, policy Policy) *Engine {
@@ -202,6 +212,13 @@ func (e *Engine) Call(a Actor, req protocol.Request) protocol.Response {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.stopped {
+		return fail(&protocol.Error{
+			Code:    protocol.ErrFailed,
+			Message: "The system services are stopping, so nothing was changed.",
+			Fix:     "Try again once they have started again.",
+		})
+	}
 	plan, err := cmd.Plan(ctx, args)
 	if err != nil {
 		return fail(asError(err))

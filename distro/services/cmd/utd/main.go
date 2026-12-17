@@ -73,6 +73,9 @@ func main() {
 	if err := srv.Serve(l); err != nil {
 		logger.Fatal(err)
 	}
+	// Let a change in progress, such as an update, finish first.
+	engine.Stop()
+	logger.Printf("stopped")
 }
 
 // warnIfInsideBootEnv warns when the history is on the root file system.

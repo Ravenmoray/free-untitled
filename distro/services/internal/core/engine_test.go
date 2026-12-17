@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/commands"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/journal"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/registry"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/system"
 )
 
@@ -276,4 +278,41 @@ func TestServiceListSkipsScriptsThatNeedMore(t *testing.T) {
 	if !strings.Contains(resp.Text, "status couldn't be read: ntpd") {
 		t.Fatalf("ntpd should be named as left out:\n%s", resp.Text)
 	}
+}
+
+// Stopping waits for the change in progress and refuses new ones, so a
+// change is never cut off halfway.
+func TestStopWaitsForChange(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+	release := make(chan struct{})
+	e.Register(&core.Command{
+		Spec: registry.Spec{Name: "test slow", Tier: registry.TierSystem, Changes: true},
+		Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+			<-release
+			return &core.Plan{Unchanged: "Nothing to do."}, nil
+		},
+	})
+	done := make(chan protocol.Response)
+	go func() { done <- call(e, root, "test slow", nil) }()
+	stopped := make(chan struct{})
+	go func() {
+		time.Sleep(10 * time.Millisecond) // let the change start first
+		e.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while a change was in progress")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	wantOK(t, <-done)
+	<-stopped
+	resp := wantErr(t, call(e, root, "service enable", map[string]string{"name": "ntpd"}), protocol.ErrFailed)
+	if !strings.Contains(resp.Error.Message, "stopping") {
+		t.Fatalf("got %q", resp.Error.Message)
+	}
+	// Reading still works.
+	wantOK(t, call(e, alice, "service status", map[string]string{"name": "ntpd"}))
 }
