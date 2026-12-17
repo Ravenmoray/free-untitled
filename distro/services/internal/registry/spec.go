@@ -71,6 +71,16 @@ type Arg struct {
 	Required   bool   `json:"required,omitempty"`
 	Positional bool   `json:"positional,omitempty"`
 	Default    string `json:"default,omitempty"`
+	// Unless names a boolean argument that makes this one unnecessary
+	// when it's true: a required argument isn't required then, and the
+	// CLI doesn't ask for it.
+	Unless string `json:"unless,omitempty"`
+}
+
+// Needed reports whether a required argument has to be given, which it
+// doesn't when its Unless argument is true.
+func (a Arg) Needed(args map[string]string) bool {
+	return a.Required && (a.Unless == "" || args[a.Unless] != "true")
 }
 
 // Spec is the serializable description of a command.
@@ -96,6 +106,10 @@ type Spec struct {
 	// CLIOnly marks commands that deliberately have no desktop control,
 	// such as low-level diagnostics.  Everything else must have one.
 	CLIOnly bool `json:"cli_only,omitempty"`
+	// Internal marks commands the system runs itself, such as the one
+	// that encrypts a home folder at sign-in.  They aren't listed for
+	// the CLI, the desktop or the agent, and only root may run them.
+	Internal bool `json:"internal,omitempty"`
 }
 
 // Area is the first word of the command's name.
@@ -153,14 +167,13 @@ func (s Spec) Validate(in map[string]string) (map[string]string, error) {
 		out[name] = v
 	}
 	for _, a := range s.Args {
-		if _, ok := out[a.Name]; ok {
-			continue
-		}
-		if a.Required {
-			return nil, fmt.Errorf("%s needs %s (%s)", s.Name, a.Name, a.Help)
-		}
-		if a.Default != "" {
+		if _, ok := out[a.Name]; !ok && a.Default != "" {
 			out[a.Name] = a.Default
+		}
+	}
+	for _, a := range s.Args {
+		if _, ok := out[a.Name]; !ok && a.Needed(out) {
+			return nil, fmt.Errorf("%s needs %s (%s)", s.Name, a.Name, a.Help)
 		}
 	}
 	return out, nil

@@ -229,11 +229,13 @@ func (e *Engine) Register(cmds ...*Command) {
 	}
 }
 
-// Specs lists every command, sorted by name.
+// Specs lists every command but the internal ones, sorted by name.
 func (e *Engine) Specs() []registry.Spec {
 	out := make([]registry.Spec, 0, len(e.commands))
 	for _, c := range e.commands {
-		out = append(out, c.Spec)
+		if !c.Internal {
+			out = append(out, c.Spec)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -252,6 +254,12 @@ func (e *Engine) Call(a Actor, req protocol.Request) protocol.Response {
 			Code:    protocol.ErrUsage,
 			Message: fmt.Sprintf("There is no command %q.", req.Command),
 			Fix:     fmt.Sprintf("Run '%s help' to list commands.", CLIName),
+		})
+	}
+	if cmd.Internal && !a.Root {
+		return fail(&protocol.Error{
+			Code:    protocol.ErrApproval,
+			Message: fmt.Sprintf("%s is run by the system itself, not by people or the agent.", cmd.Name),
 		})
 	}
 	args, err := cmd.Validate(req.Args)

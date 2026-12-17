@@ -2,6 +2,7 @@ package cli
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/registry"
@@ -113,5 +114,42 @@ func TestSecretsAreNeverArguments(t *testing.T) {
 	}
 	if u := Usage("ut", spec); u != "ut user set-password NAME [--hint]" {
 		t.Fatalf("usage: %q", u)
+	}
+}
+
+func TestSecretNotNeededWithAnOption(t *testing.T) {
+	spec := registry.Spec{Name: "encryption on", Args: []registry.Arg{
+		{Name: "name", Kind: registry.String, Required: true, Positional: true},
+		{Name: "password", Kind: registry.Secret, Required: true, Unless: "at-sign-in", Help: "The password."},
+		{Name: "at-sign-in", Kind: registry.Bool, Help: "Later."},
+	}}
+	if u := Usage("ut", spec); u != "ut encryption on NAME [--password] [--at-sign-in]" {
+		t.Fatalf("usage: %q", u)
+	}
+	if d := Detail("ut", spec); !strings.Contains(d, "(not needed with --at-sign-in)") {
+		t.Fatalf("detail:\n%s", d)
+	}
+	args, err := ParseArgs(spec, []string{"ada", "--at-sign-in"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SecretsToAsk(spec, args); len(got) != 0 {
+		t.Fatalf("asked for %+v with --at-sign-in", got)
+	}
+	if _, err := spec.Validate(args); err != nil {
+		t.Fatalf("validate with --at-sign-in: %v", err)
+	}
+	// Asked for explicitly, it's still asked for.
+	args["password"] = AskSecret
+	if got := SecretsToAsk(spec, args); len(got) != 1 {
+		t.Fatalf("want the password asked for, got %+v", got)
+	}
+
+	args, _ = ParseArgs(spec, []string{"ada"})
+	if got := SecretsToAsk(spec, args); len(got) != 1 || got[0].Name != "password" {
+		t.Fatalf("want the password asked for, got %+v", got)
+	}
+	if _, err := spec.Validate(args); err == nil {
+		t.Fatal("validated without the password or --at-sign-in")
 	}
 }

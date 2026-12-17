@@ -140,7 +140,7 @@ const AskSecret = "\x00ask"
 func SecretsToAsk(spec registry.Spec, args map[string]string) []registry.Arg {
 	var out []registry.Arg
 	for _, a := range spec.Args {
-		if a.Kind == registry.Secret && (a.Required || args[a.Name] == AskSecret) {
+		if a.Kind == registry.Secret && (a.Needed(args) || args[a.Name] == AskSecret) {
 			out = append(out, a)
 		}
 	}
@@ -164,14 +164,14 @@ func Usage(cli string, s registry.Spec) string {
 		if a.Positional {
 			continue
 		}
-		if a.Kind == registry.Secret && a.Required {
+		if a.Kind == registry.Secret && a.Required && a.Unless == "" {
 			continue // always asked for
 		}
 		opt := "--" + a.Name
 		if a.Kind != registry.Bool && a.Kind != registry.Secret {
 			opt += " " + strings.ToUpper(a.Name)
 		}
-		if !a.Required {
+		if !a.Required || a.Unless != "" {
 			opt = "[" + opt + "]"
 		}
 		parts = append(parts, opt)
@@ -241,6 +241,9 @@ func Detail(cli string, s registry.Spec) string {
 			}
 			if a.Kind == registry.Secret {
 				help += " (asked for, or read from standard input; never given on the command line)"
+			}
+			if a.Unless != "" {
+				help += fmt.Sprintf(" (not needed with --%s)", a.Unless)
 			}
 			fmt.Fprintf(&b, "  %-14s %s\n", name, help)
 		}
