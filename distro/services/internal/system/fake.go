@@ -20,6 +20,7 @@ type Fake struct {
 	acct      fakeAccounts
 	net       fakeNet
 	upd       fakeUpdates
+	enc       *Encryption
 	// Fail makes the named operation fail, to test rollback.
 	Fail map[string]error
 	now  func() time.Time

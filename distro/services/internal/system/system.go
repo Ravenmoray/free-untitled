@@ -36,6 +36,8 @@ type System interface {
 	DestroySnapshot(name string) error
 
 	Info() (Info, error)
+	// DiskEncryption says how the disks are encrypted.
+	DiskEncryption() (Encryption, error)
 
 	Users
 	Network

@@ -24,6 +24,7 @@ func All(sys system.System) []*core.Command {
 	out = append(out, networkCommands(sys)...)
 	out = append(out, wifiCommands(sys)...)
 	out = append(out, updateCommands(sys)...)
+	out = append(out, encryptionCommands(sys)...)
 	return out
 }
 
