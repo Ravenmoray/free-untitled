@@ -11,11 +11,18 @@
 # the password pam_unix was given rather than ask again, and never ask
 # when there was none, such as when signing in with an SSH key.  The
 # leading "-" keeps the policy working on systems built without ZFS.
+#
+# Before that, pam_ut_sign_in encrypts the home folder if its owner or an
+# administrator asked for that to happen at the next sign-in ("ut
+# encryption on NAME --at-sign-in"), when the password is at hand and
+# the folder isn't in use yet.  It keeps the password from the auth step
+# for the session only when that is waiting to be done.
 
 # auth
 #auth		sufficient	pam_krb5.so		no_warn try_first_pass
 #auth		sufficient	pam_ssh.so		no_warn try_first_pass
 auth		required	pam_unix.so		no_warn try_first_pass nullok
+auth		optional	pam_ut_sign_in.so
 -auth		optional	pam_zfs_key.so		use_first_pass
 
 # account
@@ -27,6 +34,7 @@ account		required	pam_unix.so
 #session	optional	pam_ssh.so		want_agent
 session		required	pam_lastlog.so		no_fail
 session         required        pam_xdg.so
+session		optional	pam_ut_sign_in.so
 -session	optional	pam_zfs_key.so		use_first_pass
 
 # password
