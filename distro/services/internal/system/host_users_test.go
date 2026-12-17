@@ -256,3 +256,15 @@ func TestHostRemoveHomeIsCareful(t *testing.T) {
 		t.Fatal("the orphaned home folder should be gone")
 	}
 }
+
+// The empty mailbox pw useradd makes holds nothing, so it isn't kept.
+func TestHostRemoveUserSkipsEmptyMailbox(t *testing.T) {
+	h := newTestHost(t)
+	os.WriteFile(filepath.Join(h.MailDir, "ada"), nil, 0o600)
+	if err := h.RemoveUser("ada"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(h.setAsideDir("ada", 1001)); !os.IsNotExist(err) {
+		t.Fatal("nothing should have been set aside")
+	}
+}

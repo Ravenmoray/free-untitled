@@ -194,7 +194,14 @@ func (h *Host) RemoveUser(name string) error {
 		}
 	}
 	for _, path := range h.accountFiles(u) {
-		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		fi, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		// pw useradd makes an empty mailbox, and makes one again if
+		// the account comes back, so an empty file holds nothing to
+		// keep.
+		if err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
 			continue
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {

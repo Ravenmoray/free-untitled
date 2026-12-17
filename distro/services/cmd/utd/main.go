@@ -52,7 +52,7 @@ func main() {
 		logger.Fatalf("the agent must not run as root")
 	}
 	engine := core.New(j, commands.Effects(sys), policy)
-	engine.Register(commands.All(sys)...)
+	commands.Install(engine, sys)
 
 	l, err := server.Listen(*socket)
 	if err != nil {

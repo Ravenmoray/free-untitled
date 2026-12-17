@@ -268,3 +268,30 @@ func TestUndoRefusesDestructiveChanges(t *testing.T) {
 	wantErr(t, call(e, agent, "snapshot delete", map[string]string{"name": created.Plan[0].Target}, confirm),
 		protocol.ErrApproval)
 }
+
+// Undo replays effects without the commands' own checks, so a guard
+// keeps it from taking away the last administrator.  Here ada hands
+// over to bob, and undoing bob's account would leave nobody.
+func TestUndoKeepsAnAdministrator(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+	add := wantOK(t, call(e, root, "user add", map[string]string{"name": "bob", "admin": "true"}))
+	revoke := wantOK(t, call(e, root, "user revoke-admin", map[string]string{"name": "ada"}))
+
+	resp := wantErr(t, undo(e, add.Change.ID), protocol.ErrUsage)
+	if !strings.Contains(resp.Error.Message, "no administrator: bob is the only one") {
+		t.Fatalf("message: %s", resp.Error.Message)
+	}
+	// Dry runs say so too.
+	wantErr(t, call(e, root, "undo", map[string]string{"change": itoa(add.Change.ID)}, dryRun), protocol.ErrUsage)
+	if _, ok := account(t, sys, "bob"); !ok || !isAdmin(t, sys, "bob") {
+		t.Fatal("bob should still be an administrator")
+	}
+
+	// Once ada is an administrator again, bob's account can go.
+	wantOK(t, undo(e, revoke.Change.ID))
+	wantOK(t, undo(e, add.Change.ID))
+	if _, ok := account(t, sys, "bob"); ok {
+		t.Fatal("bob's account should be gone")
+	}
+}

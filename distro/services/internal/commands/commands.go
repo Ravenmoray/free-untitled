@@ -25,6 +25,13 @@ func All(sys system.System) []*core.Command {
 	return out
 }
 
+// Install registers every command with an engine, and the guards that
+// keep any change, undo included, from leaving the system unusable.
+func Install(e *core.Engine, sys system.System) {
+	e.Register(All(sys)...)
+	e.Guard(keepAdmins(sys))
+}
+
 func cut(s, sep string) (string, string, bool) { return strings.Cut(s, sep) }
 
 // ---- system -------------------------------------------------------------
@@ -236,17 +243,23 @@ func serviceCommands(sys system.System) []*core.Command {
 					return nil, err
 				}
 				var list []serviceStatus
-				var lines []string
+				var lines, unknown []string
 				for _, n := range names {
 					st, err := status(sys, n)
 					if err != nil {
-						return nil, err
+						// Some scripts, such as dhclient's, need
+						// an interface or more to say anything.
+						unknown = append(unknown, n)
+						continue
 					}
 					if a.Bool("enabled") && !st.Enabled {
 						continue
 					}
 					list = append(list, st)
 					lines = append(lines, describeStatus(st))
+				}
+				if len(unknown) > 0 {
+					lines = append(lines, "", "Not shown, because they can't report on their own: "+strings.Join(unknown, ", "))
 				}
 				return &core.Result{Text: strings.Join(lines, "\n"), Data: list}, nil
 			},

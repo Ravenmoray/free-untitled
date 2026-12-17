@@ -39,6 +39,8 @@ func NewFake() *Fake {
 			"sshd": "sshd_enable", "ntpd": "ntpd_enable",
 			"cron": "cron_enable", "syslogd": "syslogd_enable",
 			"motd": "update_motd",
+			// Like FreeBSD's, it needs an interface to say anything.
+			"dhclient": "",
 		},
 		running:   map[string]bool{"cron": true, "syslogd": true},
 		snapshots: map[string]Snapshot{},
@@ -117,12 +119,20 @@ func (f *Fake) ServiceRCVar(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("service: %s does not exist", name)
 	}
+	if name == "dhclient" {
+		return "", errNoInterface
+	}
 	return v, nil
 }
+
+var errNoInterface = fmt.Errorf("/etc/rc.d/dhclient: ERROR: /etc/rc.d/dhclient: no interface specified")
 
 func (f *Fake) ServiceRunning(name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if name == "dhclient" {
+		return false, errNoInterface
+	}
 	return f.running[name], nil
 }
 

@@ -27,7 +27,7 @@ func newEngine(t *testing.T, sys system.System, journalPath string, p core.Polic
 		t.Fatal(err)
 	}
 	e := core.New(j, commands.Effects(sys), p)
-	e.Register(commands.All(sys)...)
+	commands.Install(e, sys)
 	return e
 }
 
@@ -257,4 +257,18 @@ func TestUsageErrors(t *testing.T) {
 	wantErr(t, call(e, root, "system rename", map[string]string{"name": "bad name!"}), protocol.ErrUsage)
 	wantErr(t, call(e, root, "history", map[string]string{"limit": "lots"}), protocol.ErrUsage)
 	wantErr(t, call(e, root, "undo", map[string]string{"change": "99"}), protocol.ErrNotFound)
+}
+
+// Some rc scripts, such as dhclient's, fail without an interface.  The
+// list goes on without them and says which it left out.
+func TestServiceListSkipsScriptsThatNeedMore(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+	resp := wantOK(t, call(e, root, "service list", nil))
+	if !strings.Contains(resp.Text, "sshd") {
+		t.Fatalf("sshd is missing:\n%s", resp.Text)
+	}
+	if !strings.Contains(resp.Text, "can't report on their own: dhclient") {
+		t.Fatalf("dhclient should be named as left out:\n%s", resp.Text)
+	}
 }

@@ -68,7 +68,8 @@ use su(1).
   something undo should do.  It needs no `--confirm`, since nothing is
   lost.
 - There is always at least one administrator: the last one can't be
-  deleted or demoted.  Root and other system accounts are left to pw(8).
+  deleted or demoted, not even by undoing the change that made them.
+  Root and other system accounts are left to pw(8).
 - People can change their own full name and shell.  Everything else is
   security-sensitive.  Changing your own password still goes through
   passwd(1) for now, since it has to check the old one.
@@ -120,6 +121,10 @@ for known Wi-Fi networks.
    change left it in, so it never overwrites a newer change, and only if
    every step can be reversed faithfully: a deleted snapshot can't be
    brought back, so undo refuses rather than make an empty one.
+6. Every change, undo included, passes the **guards**: checks on the
+   change as a whole that keep the system usable, such as keeping an
+   administrator.  Commands check the same things in their own words;
+   guards catch what undo would otherwise get past.
 
 Two flags in the registry say what can't be undone.  **Not undoable**
 changes, such as setting a password, lose nothing, so they run without

@@ -107,9 +107,20 @@ type Engine struct {
 	effects  effect.Set
 	journal  *journal.Journal
 	policy   Policy
+	guards   []Guard
 	bus      *Bus
 	Now      func() time.Time
 }
+
+// A Guard checks a change as a whole before it is made, whatever planned
+// it, undo included, and returns an error to stop it.  Guards keep
+// changes from breaking what the system relies on, such as having an
+// administrator: a command can check that itself, but undo replays
+// effects without the command's checks.
+type Guard func(effects []effect.Effect) error
+
+// Guard adds guards, which every change must pass.
+func (e *Engine) Guard(g ...Guard) { e.guards = append(e.guards, g...) }
 
 // New returns an engine with the built-in history and undo commands.
 func New(j *journal.Journal, effects effect.Set, policy Policy) *Engine {
@@ -201,6 +212,11 @@ func (e *Engine) Call(a Actor, req protocol.Request) protocol.Response {
 			msg = "Nothing needs to change."
 		}
 		return success(msg, plan.Data)
+	}
+	for _, g := range e.guards {
+		if err := g(effects); err != nil {
+			return fail(asError(err))
+		}
 	}
 	return e.commit(a, req, cmd, args, plan, effects)
 }

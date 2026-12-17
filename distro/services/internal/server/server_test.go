@@ -20,7 +20,7 @@ func TestOverSocket(t *testing.T) {
 	sys := system.NewFake()
 	j, _ := journal.Open("")
 	e := core.New(j, commands.Effects(sys), core.Policy{})
-	e.Register(commands.All(sys)...)
+	commands.Install(e, sys)
 
 	sock := filepath.Join(t.TempDir(), "utd.sock")
 	l, err := server.Listen(sock)

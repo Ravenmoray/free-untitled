@@ -293,6 +293,53 @@ func keepAnAdmin(sys system.System, name, action string) error {
 	return nil
 }
 
+// keepAdmins is keepAnAdmin for every change, undo included.  The
+// commands check first and say so in their own words; this catches what
+// they can't see, such as undoing the change that made someone an
+// administrator after everyone else lost the right.  Like keepAnAdmin,
+// it lets a system that has no administrator yet stay that way.
+func keepAdmins(sys system.System) core.Guard {
+	return func(effects []effect.Effect) error {
+		var removed []string
+		added := false
+		for _, ef := range effects {
+			switch ef.Kind {
+			case KindMember:
+				group, user, _ := strings.Cut(ef.Target, ":")
+				if group != system.AdminGroup {
+					continue
+				}
+				if ef.After.Present {
+					added = true
+				} else {
+					removed = append(removed, user)
+				}
+			case KindUser:
+				if !ef.After.Present {
+					removed = append(removed, ef.Target)
+				}
+			}
+		}
+		if len(removed) == 0 || added {
+			return nil
+		}
+		list, err := admins(sys)
+		if err != nil || len(list) == 0 {
+			return err
+		}
+		left := slices.DeleteFunc(slices.Clone(list), func(n string) bool { return slices.Contains(removed, n) })
+		if len(left) > 0 {
+			return nil
+		}
+		why := list[0] + " is the only one"
+		if len(list) > 1 {
+			why = "it takes away all of them (" + strings.Join(list, ", ") + ")"
+		}
+		return core.Usage(fmt.Sprintf("Make someone else an administrator first: %s user grant-admin NAME", core.CLIName),
+			"This would leave no administrator: %s.", why)
+	}
+}
+
 func checkFullName(s string) error {
 	if s == "" || len(s) > 128 || strings.ContainsAny(s, ":,\n\r\t\x00") {
 		return core.Usage("Use up to 128 characters, without colons, commas or line breaks.",
