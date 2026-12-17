@@ -46,14 +46,18 @@ func parseIPv4(s effect.State) ipv4Config {
 
 // splitIfconfig separates the IPv4 part of an ifconfig_IF value from
 // the rest (WPA, NOAUTO, media options and so on), which is kept as it
-// is.  dhcp is the word that asked for DHCP, such as SYNCDHCP.
-func splitIfconfig(v string) (cfg ipv4Config, others []string, dhcp string) {
+// is.  dhcp is the word that asked for DHCP, such as SYNCDHCP.  inet6
+// is an IPv6 part, from the word inet6 to the end, as in
+// ifconfig_DEFAULT="DHCP inet6 accept_rtadv".
+func splitIfconfig(v string) (cfg ipv4Config, others []string, dhcp string, inet6 []string) {
 	cfg.Method = "none"
 	t := strings.Fields(v)
 	for i := 0; i < len(t); i++ {
 		switch w := strings.ToUpper(t[i]); {
 		case w == "DHCP" || w == "SYNCDHCP" || w == "NOSYNCDHCP":
 			cfg.Method, dhcp = "dhcp", t[i]
+		case t[i] == "inet6":
+			return cfg, others, dhcp, t[i:]
 		case t[i] == "inet" && i+1 < len(t):
 			addr, mask, n := t[i+1], "", 2
 			for i+n+1 < len(t) && (t[i+n] == "netmask" || t[i+n] == "broadcast") {
@@ -73,26 +77,41 @@ func splitIfconfig(v string) (cfg ipv4Config, others []string, dhcp string) {
 			others = append(others, t[i])
 		}
 	}
-	return cfg, others, dhcp
+	return cfg, others, dhcp, nil
 }
 
 // joinIfconfig puts an ifconfig_IF value back together.  The address
 // goes first, since ifconfig wants the address family before other
-// options.
-func joinIfconfig(cfg ipv4Config, others []string, dhcp string) string {
+// options.  ifconfig takes one address family at a time, so an IPv6
+// part can't follow a manual address; the caller moves it to
+// ifconfig_IF_ipv6.  With DHCP, rc takes the DHCP word out and runs the
+// rest, so the IPv6 part can stay.
+func joinIfconfig(cfg ipv4Config, others []string, dhcp string, inet6 []string) string {
 	var t []string
 	switch cfg.Method {
 	case "dhcp":
 		if dhcp == "" {
 			dhcp = "DHCP"
 		}
-		t = append(slices.Clone(others), dhcp)
+		t = append(append(slices.Clone(others), dhcp), inet6...)
 	case "manual":
 		t = append([]string{"inet", cfg.Address}, others...)
 	default:
-		t = others
+		t = append(slices.Clone(others), inet6...)
 	}
 	return strings.Join(t, " ")
+}
+
+// ifconfigOf returns the rc.conf settings an interface starts with: its
+// own ifconfig_IF, or ifconfig_DEFAULT when it has none, as rc does.
+// own says whether it has its own; found, whether it has either.
+func ifconfigOf(sys system.System, iface string) (v string, own, found bool, err error) {
+	v, own, err = sys.RCGet("ifconfig_" + iface)
+	if err != nil || own {
+		return v, own, own, err
+	}
+	v, found, err = sys.RCGet("ifconfig_DEFAULT")
+	return v, false, found, err
 }
 
 func hasWord(words []string, w string) bool {
@@ -102,11 +121,11 @@ func hasWord(words []string, w string) bool {
 type ipv4Handler struct{ sys system.System }
 
 func (h ipv4Handler) Read(iface string) (effect.State, error) {
-	v, set, err := h.sys.RCGet("ifconfig_" + iface)
-	if err != nil || !set {
+	v, _, found, err := ifconfigOf(h.sys, iface)
+	if err != nil || !found {
 		return effect.Absent, err
 	}
-	cfg, _, _ := splitIfconfig(v)
+	cfg, _, _, _ := splitIfconfig(v)
 	if cfg.Method == "manual" {
 		r, set, err := h.sys.RCGet("defaultrouter")
 		if err != nil {
@@ -129,7 +148,13 @@ func (h ipv4Handler) Apply(iface string, to effect.State) error {
 	if err != nil {
 		return err
 	}
+	// The interface's own settings, which are put back if anything
+	// fails; it may have had none and used ifconfig_DEFAULT.
 	oldIf, hadIf, err := h.sys.RCGet("ifconfig_" + iface)
+	if err != nil {
+		return err
+	}
+	old6, had6, err := h.sys.RCGet("ifconfig_" + iface + "_ipv6")
 	if err != nil {
 		return err
 	}
@@ -137,7 +162,11 @@ func (h ipv4Handler) Apply(iface string, to effect.State) error {
 	if err != nil {
 		return err
 	}
-	_, others, dhcp := splitIfconfig(oldIf)
+	current, _, _, err := ifconfigOf(h.sys, iface)
+	if err != nil {
+		return err
+	}
+	_, others, dhcp, inet6 := splitIfconfig(current)
 	// Wi-Fi that is turned off stays off.
 	start := !hasWord(others, "NOAUTO")
 
@@ -149,9 +178,18 @@ func (h ipv4Handler) Apply(iface string, to effect.State) error {
 	}
 	write := func(to effect.State) error {
 		cfg := parseIPv4(to)
+		if cfg.Method == "manual" && len(inet6) > 0 && !had6 {
+			// joinIfconfig leaves the IPv6 part out of a manual
+			// address; it goes where bsdinstall puts it.  If the
+			// interface already has IPv6 settings there, they are
+			// the ones rc uses for IPv6.
+			if err := h.sys.RCSet("ifconfig_"+iface+"_ipv6", strings.Join(inet6, " ")); err != nil {
+				return err
+			}
+		}
 		v := ""
 		if to.Present {
-			v = joinIfconfig(cfg, others, dhcp)
+			v = joinIfconfig(cfg, others, dhcp, inet6)
 		}
 		if err := set("ifconfig_"+iface, v, v != ""); err != nil {
 			return err
@@ -196,6 +234,7 @@ func (h ipv4Handler) Apply(iface string, to effect.State) error {
 	// Put things back as they were.
 	h.sys.StopInterface(iface)
 	set("ifconfig_"+iface, oldIf, hadIf)
+	set("ifconfig_"+iface+"_ipv6", old6, had6)
 	set("defaultrouter", oldRouter, hadRouter)
 	if start {
 		h.sys.StartInterface(iface)
@@ -403,13 +442,13 @@ func (h wifiPowerHandler) Read(iface string) (effect.State, error) {
 }
 
 func (h wifiPowerHandler) Apply(iface string, to effect.State) error {
-	v, set, err := h.sys.RCGet("ifconfig_" + iface)
+	v, own, found, err := ifconfigOf(h.sys, iface)
 	if err != nil {
 		return err
 	}
 	words := slices.DeleteFunc(strings.Fields(v), func(w string) bool { return strings.EqualFold(w, "NOAUTO") })
 	if to.Present {
-		if set {
+		if own {
 			if err := h.sys.RCSet("ifconfig_"+iface, strings.Join(words, " ")); err != nil {
 				return err
 			}
@@ -421,9 +460,11 @@ func (h wifiPowerHandler) Apply(iface string, to effect.State) error {
 	if err := h.sys.StopInterface(iface); err != nil {
 		return err
 	}
-	if !set {
+	if !found {
 		return nil
 	}
+	// With only ifconfig_DEFAULT, the interface gets its own settings,
+	// so that it alone stays off.
 	return h.sys.RCSet("ifconfig_"+iface, strings.Join(append([]string{"NOAUTO"}, words...), " "))
 }
 

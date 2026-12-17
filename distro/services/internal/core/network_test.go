@@ -240,3 +240,73 @@ func TestWifiNeedsAnAdministrator(t *testing.T) {
 	wantOK(t, call(e, agent, "wifi join", map[string]string{"network": "Cafe"}))
 	wantOK(t, call(e, ada, "wifi status", nil))
 }
+
+// FreeBSD's VM images set ifconfig_DEFAULT="DHCP inet6 accept_rtadv"
+// and nothing for each interface.  Such an interface reads as DHCP, and
+// a manual address moves the IPv6 part to ifconfig_IF_ipv6, since
+// ifconfig takes one address family at a time.
+func TestDefaultInterfaceSettings(t *testing.T) {
+	sys := system.NewFake()
+	if err := sys.RCUnset("ifconfig_em0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.RCSet("ifconfig_DEFAULT", "DHCP inet6 accept_rtadv"); err != nil {
+		t.Fatal(err)
+	}
+	e := newEngine(t, sys, "", policy)
+	resp := wantOK(t, call(e, root, "network show", map[string]string{"name": "em0"}))
+	if !strings.Contains(resp.Text, "DHCP") && !strings.Contains(resp.Text, "automatic") {
+		t.Fatalf("em0 should read as DHCP:\n%s", resp.Text)
+	}
+	if resp := wantOK(t, call(e, root, "network use-dhcp", map[string]string{"name": "em0"})); resp.Change != nil {
+		t.Fatalf("em0 already uses DHCP, but use-dhcp made change %d", resp.Change.ID)
+	}
+
+	resp = wantOK(t, call(e, root, "network set-address",
+		map[string]string{"name": "em0", "address": "10.0.2.50/24", "router": "10.0.2.2"}))
+	if got := rc(t, sys, "ifconfig_em0"); got != "inet 10.0.2.50/24" {
+		t.Fatalf("ifconfig_em0 = %q", got)
+	}
+	if got := rc(t, sys, "ifconfig_em0_ipv6"); got != "inet6 accept_rtadv" {
+		t.Fatalf("ifconfig_em0_ipv6 = %q", got)
+	}
+	if got := rc(t, sys, "ifconfig_DEFAULT"); got != "DHCP inet6 accept_rtadv" {
+		t.Fatalf("ifconfig_DEFAULT changed to %q", got)
+	}
+	if i, _ := iface(t, sys, "em0"); len(i.IPv4) != 1 || i.IPv4[0] != "10.0.2.50/24" {
+		t.Fatalf("em0 addresses %v", i.IPv4)
+	}
+
+	wantOK(t, undo(e, resp.Change.ID))
+	if i, _ := iface(t, sys, "em0"); len(i.IPv4) != 1 || i.IPv4[0] != "10.0.2.15/24" {
+		t.Fatalf("after undo em0 %v", i.IPv4)
+	}
+	resp = wantOK(t, call(e, root, "network show", map[string]string{"name": "em0"}))
+	if strings.Contains(resp.Text, "10.0.2.50") {
+		t.Fatalf("after undo em0 still has the manual address:\n%s", resp.Text)
+	}
+}
+
+// Turning off Wi-Fi that has only ifconfig_DEFAULT gives it settings
+// of its own, so it stays off at the next start.
+func TestWifiOffWithDefaultSettings(t *testing.T) {
+	sys := system.NewFake()
+	if err := sys.RCUnset("ifconfig_wlan0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.RCSet("ifconfig_DEFAULT", "WPA DHCP"); err != nil {
+		t.Fatal(err)
+	}
+	e := newEngine(t, sys, "", policy)
+	resp := wantOK(t, call(e, root, "wifi off", nil))
+	if got := rc(t, sys, "ifconfig_wlan0"); got != "NOAUTO WPA DHCP" {
+		t.Fatalf("ifconfig_wlan0 = %q", got)
+	}
+	wantOK(t, undo(e, resp.Change.ID))
+	if _, ok := iface(t, sys, "wlan0"); !ok {
+		t.Fatal("Wi-Fi should be back on")
+	}
+	if got := rc(t, sys, "ifconfig_wlan0"); got != "WPA DHCP" {
+		t.Fatalf("after undo ifconfig_wlan0 = %q", got)
+	}
+}

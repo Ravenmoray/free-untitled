@@ -151,9 +151,17 @@ func (f *Fake) StartInterface(name string) error {
 		i = &Interface{Name: name, Kind: "wifi", MAC: "8c:16:45:aa:bb:cc"}
 		f.net.ifaces = append(f.net.ifaces, i)
 	}
+	v, own := f.rc["ifconfig_"+name]
+	if !own {
+		v = f.rc["ifconfig_DEFAULT"]
+	}
+	cfg := strings.Fields(v)
+	// Like ifconfig, which takes one address family at a time.
+	if j := slices.Index(cfg, "inet"); j >= 0 && slices.Contains(cfg[j:], "inet6") {
+		return fmt.Errorf("ifconfig: inet6: bad value")
+	}
 	i.Up, i.Link, i.IPv4 = true, true, nil
 	f.net.gateway, f.net.gatewayIf = "", ""
-	cfg := strings.Fields(f.rc["ifconfig_"+name])
 	for j, t := range cfg {
 		switch {
 		case strings.EqualFold(t, "DHCP") || strings.EqualFold(t, "SYNCDHCP"):

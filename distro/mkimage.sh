@@ -124,6 +124,7 @@ hostname="$DISTRO_ID"
 zfs_enable="YES"
 zpool_reguid="zroot"
 zpool_upgrade="zroot"
+ifconfig_DEFAULT="DHCP inet6 accept_rtadv"
 growfs_enable="YES"
 dumpdev="AUTO"
 EOF

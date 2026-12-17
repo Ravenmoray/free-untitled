@@ -19,16 +19,28 @@ func TestIfconfigWords(t *testing.T) {
 		{"NOAUTO WPA DHCP", ipv4Config{Method: "dhcp"}, []string{"NOAUTO", "WPA"}},
 		{"up", ipv4Config{Method: "none"}, []string{"up"}},
 	} {
-		cfg, others, _ := splitIfconfig(c.in)
+		cfg, others, _, _ := splitIfconfig(c.in)
 		if cfg != c.cfg || !reflect.DeepEqual(others, c.others) {
 			t.Errorf("%q: got %+v %q, want %+v %q", c.in, cfg, others, c.cfg, c.others)
 		}
 	}
-	cfg, others, dhcp := splitIfconfig("WPA SYNCDHCP")
-	if got := joinIfconfig(cfg, others, dhcp); got != "WPA SYNCDHCP" {
+	cfg, others, dhcp, _ := splitIfconfig("WPA SYNCDHCP")
+	if got := joinIfconfig(cfg, others, dhcp, nil); got != "WPA SYNCDHCP" {
 		t.Errorf("DHCP word not kept: %q", got)
 	}
-	if got := joinIfconfig(ipv4Config{Method: "manual", Address: "10.0.0.5/8"}, []string{"mtu", "9000"}, ""); got != "inet 10.0.0.5/8 mtu 9000" {
+	if got := joinIfconfig(ipv4Config{Method: "manual", Address: "10.0.0.5/8"}, []string{"mtu", "9000"}, "", nil); got != "inet 10.0.0.5/8 mtu 9000" {
 		t.Errorf("manual: %q", got)
+	}
+
+	// The IPv6 part of ifconfig_DEFAULT="DHCP inet6 accept_rtadv".
+	cfg, others, dhcp, inet6 := splitIfconfig("DHCP inet6 accept_rtadv")
+	if cfg.Method != "dhcp" || others != nil || !reflect.DeepEqual(inet6, []string{"inet6", "accept_rtadv"}) {
+		t.Errorf("IPv6 part: %+v %q %q", cfg, others, inet6)
+	}
+	if got := joinIfconfig(cfg, others, dhcp, inet6); got != "DHCP inet6 accept_rtadv" {
+		t.Errorf("DHCP with IPv6: %q", got)
+	}
+	if got := joinIfconfig(ipv4Config{Method: "manual", Address: "10.0.0.5/8"}, others, "", inet6); got != "inet 10.0.0.5/8" {
+		t.Errorf("manual drops the IPv6 part: %q", got)
 	}
 }
