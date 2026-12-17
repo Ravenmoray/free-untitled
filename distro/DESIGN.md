@@ -189,26 +189,31 @@ FreeBSD offers no event source.
   marks a change made in another version, and undoing one is refused if
   the setting differs here, or applied here, with a note saying so, if
   it matches.  Should it be refused outright instead?
-- **How encryption works.** A Mac encrypts the whole disk (FileVault)
-  and unlocks it with any account's password before the system starts,
-  with a recovery key as the way back in.  FreeBSD offers two pieces:
-  - *GELI* encrypts the whole partition under ZFS, the system included.
-    The loader asks for the passphrase before anything starts, in text
-    for now.  GELI has two key slots, so it fits one passphrase and a
-    recovery key, not each person's password.  It's set up when
-    installing; there's no turning it on in place.
-  - *ZFS native encryption* encrypts datasets.  The loader can't read
-    them, so the system itself stays unencrypted, but each person's home
-    folder can be its own dataset, unlocked with their login password by
-    pam_zfs_key (in base).  Home folders stay locked for logins that
-    don't use the password, such as SSH keys.
-
-  Proposal: GELI on by default when installing on a laptop, with a
-  passphrase and a recovery key shown once; then `ut encryption
-  change-passphrase` and `ut encryption new-recovery-key` (security
-  tier, permanent, secrets read from the terminal, never arguments).
-  Per-person home folder encryption could come later on top.  Until
-  this is decided, `ut encryption status` only reports.
+- **Recovering an encrypted home folder.** Decided: each person's home
+  folder is encrypted with their password (ZFS native encryption, a file
+  system per home folder, unlocked by pam_zfs_key at sign-in; see
+  services/README.md).  ZFS keeps one key per file system, so there's no
+  second key to recover with, and a forgotten password loses the files:
+  an administrator setting a new one can't open them.  A Mac offers a
+  recovery key.  Doing that here means keeping the home folder's key
+  ourselves, wrapped once with the password and once with a recovery
+  key, and unlocking it with our own PAM module instead of pam_zfs_key.
+  Is that worth it, and should the recovery key be per person or one
+  per computer, held by an administrator?
+- **Encrypting your own home folder.** It has to be copied while nobody
+  uses it, so `ut encryption on` refuses while its owner is signed in,
+  which on a computer with one account means always.  Proposal: when
+  the owner asks, encrypt it at their next sign-in, when the password is
+  at hand, with the login window showing progress (legacy FileVault
+  encrypted at sign-out the same way).
+- **Encrypted by default.** Should the first-run assistant encrypt the
+  first account's home folder, as a Mac turns FileVault on?  Not before
+  recovery is settled.
+- **Encrypting the whole disk too.** Home folder encryption leaves the
+  system, swap and the blocks of deleted unencrypted copies readable.
+  GELI under ZFS covers those, but only when installing, with a
+  passphrase typed before the system starts.  Offer it as an installer
+  option?
 - **Supported hardware list.** Wi-Fi, graphics, sleep and Bluetooth
   support on FreeBSD varies by model, so pick reference laptops early
   and test on them.

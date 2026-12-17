@@ -133,11 +133,14 @@ way, or rebase `distro/main` onto it.
    image steps need FreeBSD.
 4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
    permission tiers; then network and Wi-Fi, users, updates and encryption.
-   *(Written: system, service, snapshot, user, network, wifi, update,
-   and encryption status.  Tested in memory, and on FreeBSD in the test
-   image for everything but Wi-Fi, which needs hardware.  Updates were
-   tested with real packages: install, restart into the new version,
-   undo, and deleting a version.  Next: turning encryption on, once its design is settled.)*
+   *(Written: system, service, snapshot, user, network, wifi, update
+   and encryption.  Tested in memory, and on FreeBSD in the test image
+   for everything but Wi-Fi, which needs hardware.  Updates were tested
+   with real packages: install, restart into the new version, undo, and
+   deleting a version.  Home folder encryption was tested with real
+   sign-ins at the console: signing in unlocks the folder, signing out
+   locks it, and a new password opens it.  Next: recovery keys, and
+   encrypting your own home folder at sign-in; see DESIGN.md.)*
 5. **Desktop prototype** — a live image that boots straight into a
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for

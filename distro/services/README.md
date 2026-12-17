@@ -47,7 +47,7 @@ salted hash so undo can tell whether the password changed since.
 | network | `list`, `show`, `use-dhcp`, `set-address`, `set-dns`, `use-automatic-dns` |
 | wifi | `status`, `scan`, `known`, `join`, `forget`, `on`, `off` |
 | update | `check`, `install`, `versions`, `use`, `remove` |
-| encryption | `status` |
+| encryption | `status`, `on`, `off`, `unlock`, `lock` |
 | (built in) | `history`, `undo` |
 
 Startup tasks, such as netif, run once when the computer starts and
@@ -148,10 +148,59 @@ starts using it; until then nothing has changed.
 
 ### Encryption
 
-`encryption status` says whether the startup disk is encrypted with
-GELI, which datasets ZFS encrypts and whether they're unlocked, and
-whether swap is encrypted.  Turning encryption on isn't here yet: how
-it should work is an open question in [DESIGN.md](../DESIGN.md).
+Each person's home folder can be encrypted with their password.  It
+becomes a ZFS file system of its own (zroot/home/ada for /home/ada),
+encrypted with ZFS native encryption, and pam_zfs_key unlocks it when
+they sign in with the password and locks it when they sign out; see
+`/etc/pam.d/system`.
+
+- `encryption on NAME` asks for NAME's password, copies the home folder
+  into a new encrypted file system, puts it in place, deletes the
+  unencrypted copy and locks it.  The key is the password, so the
+  password must be the account's and at least 8 characters long.  NAME
+  must be signed out, because a home folder in use can't be moved: run
+  it from another administrator's account, or as root at the console.
+  It's security-sensitive.  Undoing it moves the files back out, which
+  needs the home folder unlocked.
+- `encryption off NAME` does the reverse for an unlocked home folder.
+  It can't be undone, because encrypting needs the password; run
+  `encryption on` again instead.
+- `encryption unlock NAME` and `encryption lock NAME` are for sign-ins
+  that don't use the password, such as SSH with a key, which leave the
+  home folder locked.  People unlock and lock their own; anyone else's
+  needs an administrator.
+- A new password changes the home folder's key too, so the two stay the
+  same: `user set-password` needs the home folder unlocked for that, and
+  `passwd` does it through pam_zfs_key.
+- `encryption status` also says whether the startup disk is encrypted
+  with GELI, which other datasets ZFS encrypts, and whether swap is
+  encrypted.
+
+What it doesn't protect:
+
+- If the password is forgotten, the files can't be recovered: there's
+  no recovery key yet ([DESIGN.md](../DESIGN.md)).
+- Snapshots of /home made while the home folder was a plain folder still
+  hold an unencrypted copy; `encryption on` lists them.  A home folder's
+  own snapshots belong to the file system that's replaced, so moving one
+  that has them deletes them, and needs `--confirm`.
+- The deleted unencrypted copy's blocks stay on the disk until they're
+  reused.  Only encrypting the whole disk when installing covers that.
+- Home folders are shared by every version of the system, but passwords
+  aren't: starting a version from before a password change leaves the
+  home folder locked at sign-in, and `encryption unlock` with the newer
+  password opens it.
+- A program still running from the home folder after its owner signs
+  out keeps it open, so it stays unlocked; `encryption lock` says it's
+  in use until the program ends.
+
+Two changes in this tree make it work.  pam_zfs_key leaves home folders
+that aren't encrypted alone: upstream's unmounts any file system named
+after the account when its last session ends, and then can't mount it
+again.  login(1) leaves the home folder once the session has started:
+it went into the folder before pam_zfs_key mounted it, and mounting moves
+anything in the mount point onto the new file system, so the folder was
+busy at sign-out and stayed unlocked.
 
 ## How a change works
 
