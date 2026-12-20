@@ -47,7 +47,7 @@ salted hash so undo can tell whether the password changed since.
 | network | `list`, `show`, `use-dhcp`, `set-address`, `set-dns`, `use-automatic-dns` |
 | wifi | `status`, `scan`, `known`, `join`, `forget`, `on`, `off` |
 | update | `check`, `install`, `versions`, `use`, `remove` |
-| encryption | `status`, `on`, `off`, `unlock`, `lock` |
+| encryption | `status`, `on`, `off`, `unlock`, `lock`, `recover`, `new-recovery-key` |
 | (built in) | `history`, `undo` |
 
 Startup tasks, such as netif, run once when the computer starts and
@@ -148,58 +148,87 @@ starts using it; until then nothing has changed.
 
 ### Encryption
 
-Each person's home folder can be encrypted with their password.  It
-becomes a ZFS file system of its own (zroot/home/ada for /home/ada),
-encrypted with ZFS native encryption, and pam_zfs_key unlocks it when
-they sign in with the password and locks it when they sign out; see
-`/etc/pam.d/system`.
+Each person's home folder can be encrypted, to open with their password.
+It becomes a ZFS file system of its own (zroot/home/ada for /home/ada),
+encrypted with ZFS native encryption and a random key of its own.  That
+key is kept in a key file, `/home/.keys/ada`, readable by root only,
+locked twice: with the person's password, and with a recovery key, which
+is shown once, to write down, and opens the home folder if the password
+is forgotten.  When they sign in with the password, pam_ut_home(8) opens
+the key and pam_zfs_key unlocks the home folder with it; it locks again
+when they sign out.  See `/etc/pam.d/system`.
 
 - `encryption on NAME` asks for NAME's password, copies the home folder
   into a new encrypted file system, puts it in place, deletes the
-  unencrypted copy and locks it.  The key is the password, so the
-  password must be the account's and at least 8 characters long.  NAME
-  must be signed out, because a home folder in use can't be moved: run
-  it from another administrator's account, or as root at the console.
+  unencrypted copy and locks it, and shows the recovery key.  NAME must
+  be signed out, because a home folder in use can't be moved: run it
+  from another administrator's account, or as root at the console, and
+  give NAME the recovery key, or have them make a new one only they see.
   It's security-sensitive.  Undoing it moves the files back out, which
   needs the home folder unlocked.
 - `encryption on NAME --at-sign-in` encrypts it when NAME next signs in
   at the computer instead, when the password is at hand and the folder
-  isn't in use yet.  It doesn't take a password, so people can ask for
-  their own, and the agent can't; anyone else's needs an administrator.
-  Sign-in says what's happening, and if it can't be done yet, such as
-  when NAME is signed in somewhere else or has programs running, why;
-  it's tried again at the next sign-in.  The request is kept in
-  `/var/db/utd/encrypt-at-sign-in`, shared by every version of the
-  system, and goes with the account if it's deleted.
-- `encryption off NAME` does the reverse for an unlocked home folder.
-  It can't be undone, because encrypting needs the password; run
-  `encryption on` again instead.  For a home folder waiting to be
-  encrypted at sign-in, it stops waiting, which can be undone.
+  isn't in use yet, and shows them their recovery key then.  It doesn't
+  take a password, so people can ask for their own, and the agent can't;
+  anyone else's needs an administrator.  Sign-in says what's happening,
+  and if it can't be done yet, such as when NAME is signed in somewhere
+  else or has programs running, why; it's tried again at the next
+  sign-in.  The request is kept in `/var/db/utd/encrypt-at-sign-in`,
+  shared by every version of the system, and goes with the account if
+  it's deleted.
+- `encryption off NAME` does the reverse for an unlocked home folder,
+  and deletes the key file.  It can't be undone, because encrypting needs
+  the password; run `encryption on` again instead.  For a home folder
+  waiting to be encrypted at sign-in, it stops waiting, which can be
+  undone.
 - `encryption unlock NAME` and `encryption lock NAME` are for sign-ins
   that don't use the password, such as SSH with a key, which leave the
   home folder locked.  People unlock and lock their own; anyone else's
   needs an administrator.
-- A new password changes the home folder's key too, so the two stay the
-  same: `user set-password` needs the home folder unlocked for that, and
-  `passwd` does it through pam_zfs_key.
-- `encryption status` also says whether the startup disk is encrypted
-  with GELI, which other datasets ZFS encrypts, and whether swap is
-  encrypted.
+- `encryption recover NAME` asks for the recovery key and a new
+  password, and sets it: the key file opens with it from then on, and so
+  does the account.  The recovery key keeps working.  It's typed as
+  shown, `7KQ2-M9XD-4HPA-W1TS-QE8C-B2VN`, but case, dashes and spaces
+  don't matter, and O, I and L are read as 0, 1 and 1.  People may
+  recover their own, if they can still run commands, such as over SSH
+  with a key; anyone else's needs an administrator, at whose account the
+  person types it.  The agent can do neither.
+- `encryption new-recovery-key NAME` asks for NAME's password and shows a
+  new recovery key; the old one stops working.  It's how someone whose
+  home folder an administrator encrypted gets one only they have seen,
+  and how to replace one that has been used.
+- A new password locks the key with it too, which needs the current
+  password: `user set-password NAME --current-password` asks for both,
+  and `passwd` asks for it anyway.  Neither changes the recovery key.
+  `passwd` refuses a change if the current password doesn't open the
+  key, and root's `passwd NAME`, which doesn't ask for it, for anyone
+  whose home folder is encrypted.
+- `encryption status` and `user show` say whether a home folder has a
+  recovery key.  `encryption status` also says whether the startup disk
+  is encrypted with GELI, which other datasets ZFS encrypts, and whether
+  swap is encrypted.
 
 What it doesn't protect:
 
-- If the password is forgotten, the files can't be recovered: there's
-  no recovery key yet ([DESIGN.md](../DESIGN.md)).
+- If both the password and the recovery key are lost, the files can't
+  be recovered.  Nobody else, root included, can open a locked home
+  folder: the recovery key is each person's own, and only its public
+  half is kept, so a new password can be set without it but only it
+  opens the key.
+- The key file is only as strong as the password: someone with a copy
+  of the disk can try passwords against it, though 600,000 rounds of
+  PBKDF2 make each guess slow.  Snapshots of /home keep old key files,
+  which open with the passwords of their time.
 - Snapshots of /home made while the home folder was a plain folder still
   hold an unencrypted copy; `encryption on` lists them.  A home folder's
   own snapshots belong to the file system that's replaced, so moving one
   that has them deletes them, and needs `--confirm`.
 - The deleted unencrypted copy's blocks stay on the disk until they're
   reused.  Only encrypting the whole disk when installing covers that.
-- Home folders are shared by every version of the system, but passwords
-  aren't: starting a version from before a password change leaves the
-  home folder locked at sign-in, and `encryption unlock` with the newer
-  password opens it.
+- Home folders and their key files are shared by every version of the
+  system, but passwords aren't: starting a version from before a
+  password change leaves the home folder locked at sign-in, and says so;
+  `encryption unlock` with the newer password opens it.
 - A program still running from the home folder after its owner signs
   out keeps it open, so it stays unlocked; `encryption lock` says it's
   in use until the program ends.
@@ -208,26 +237,45 @@ What it doesn't protect:
   person's own programs do, and with a key there's no password.  Nor
   does `su`, which doesn't start a session.
 
+How the pieces fit.  The key file (`internal/homekey`) holds the folder
+key twice, each sealed with AES-256-GCM and bound to the account name:
+once with a key derived from the password with PBKDF2-SHA256, once with
+one agreed between an X25519 key made for the purpose and the recovery
+key's public half, through HKDF.  The recovery key is 120 random bits;
+its X25519 private key is derived from them.  ZFS takes the folder key,
+in hexadecimal, as the file system's passphrase.
+
+pam_ut_home(8) has `/usr/local/libexec/ut-home` do the work, which needs
+utd only to encrypt.  At authentication, `ut-home key` opens the key
+with the password pam_unix was given, and pam_ut_home puts the key in
+the password's place for pam_zfs_key after it.  When the password
+changes, after pam_unix, `ut-home key` first makes sure the current
+password opens the key, and `ut-home rekey` then locks it with the new
+one; pam_zfs_key's own password step, which would change the file
+system's key to the password, is gone from the policies.
+
 Encrypting at sign-in works like this.  OpenPAM forgets the password
-once authentication is over, so pam_ut_sign_in(8), in
-`/etc/pam.d/system`, keeps a copy at authentication for a person whose
-home folder is waiting to be encrypted, and nobody else.  As the session
-starts, it runs `/usr/local/libexec/ut-sign-in` with it, which passes it
-to utd with `encryption sign-in`, a command the system runs itself: it
-isn't listed, and only root may run it.  Then pam_ut_sign_in hands the
-password to pam_zfs_key, which unlocks the newly encrypted home folder,
-and login goes into it.
+once authentication is over, so pam_ut_home keeps a copy at
+authentication for a person whose home folder is waiting to be
+encrypted, and nobody else.  As the session starts, it runs `ut-home
+sign-in` with it, which passes it to utd with `encryption sign-in`, a
+command the system runs itself: it isn't listed, and only root may run
+it.  It shows the recovery key, and pam_ut_home waits for Return.  Then
+pam_ut_home opens the new key for pam_zfs_key, which unlocks the newly
+encrypted home folder, and login goes into it.
 
 A move into or out of encryption copies the home folder to a new file
 system, sets the old one aside, renames the new one into place and
-deletes the old one.  If the computer stops part way, the old one is
-still there under another name, and `encryption status` says so; utd
-tidies up when it starts.  If the new one isn't in place yet, the old
-one goes back and the unfinished copy is deleted; otherwise the old one
-is deleted, as the move would have.  If something else has appeared at
-the home folder's path since, utd leaves both alone, and says so.
+deletes the old one.  The key file is written before an encrypted copy
+is made, and deleted once a decrypted one is in place.  If the computer
+stops part way, the old one is still there under another name, and
+`encryption status` says so; utd tidies up when it starts.  If the new
+one isn't in place yet, the old one goes back and the unfinished copy is
+deleted; otherwise the old one is deleted, as the move would have.  If
+something else has appeared at the home folder's path since, utd leaves
+both alone, and says so.
 
-Besides pam_ut_sign_in, two changes in this tree make it work.
+Besides pam_ut_home, two changes in this tree make it work.
 pam_zfs_key leaves home folders that aren't encrypted alone: upstream's
 unmounts any file system named after the account when its last session
 ends, and then can't mount it again.  login(1) goes into the home folder

@@ -189,17 +189,21 @@ FreeBSD offers no event source.
   marks a change made in another version, and undoing one is refused if
   the setting differs here, or applied here, with a note saying so, if
   it matches.  Should it be refused outright instead?
-- **Recovering an encrypted home folder.** Decided: each person's home
-  folder is encrypted with their password (ZFS native encryption, a file
-  system per home folder, unlocked by pam_zfs_key at sign-in; see
-  services/README.md).  ZFS keeps one key per file system, so there's no
-  second key to recover with, and a forgotten password loses the files:
-  an administrator setting a new one can't open them.  A Mac offers a
-  recovery key.  Doing that here means keeping the home folder's key
-  ourselves, wrapped once with the password and once with a recovery
-  key, and unlocking it with our own PAM module instead of pam_zfs_key.
-  Is that worth it, and should the recovery key be per person or one
-  per computer, held by an administrator?
+- **Recovering an encrypted home folder.** Decided: each person has a
+  recovery key of their own, as a Mac's personal FileVault recovery key.
+  Each home folder (ZFS native encryption, a file system per home
+  folder) has a random key, kept in a key file beside the home folders,
+  locked with the password and sealed to the recovery key, which is
+  shown once, when the folder is encrypted.  It opens only that folder,
+  and an administrator can't open it without it: only its public half is
+  kept.  pam_ut_home opens the key at sign-in and hands it to pam_zfs_key,
+  and locks it with a new password when the password changes.  An
+  institutional key, one per computer held by an administrator, was
+  left out: it would let an administrator into everyone's files.  See
+  services/README.md.  Still open: the login window should offer the
+  recovery key when the password is forgotten, where today it's `ut
+  encryption recover` from another account or over SSH; and should the
+  recovery key be shown again as a QR code, or printed?
 - **Encrypting your own home folder.** Decided: it has to be copied
   while nobody uses it, which on a computer with one account means never
   while its owner is signed in, so `ut encryption on NAME --at-sign-in`
@@ -211,8 +215,8 @@ FreeBSD offers no event source.
   a line before and after; and a person who only ever signs in over SSH
   waits forever, so should `ut` suggest signing in at the computer?
 - **Encrypted by default.** Should the first-run assistant encrypt the
-  first account's home folder, as a Mac turns FileVault on?  Not before
-  recovery is settled.
+  first account's home folder, as a Mac turns FileVault on?  Recovery is
+  settled now, so it could, showing the recovery key as the last step.
 - **Encrypting the whole disk too.** Home folder encryption leaves the
   system, swap and the blocks of deleted unencrypted copies readable.
   GELI under ZFS covers those, but only when installing, with a

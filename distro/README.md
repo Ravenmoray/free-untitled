@@ -139,8 +139,9 @@ way, or rebase `distro/main` onto it.
    with real packages: install, restart into the new version, undo, and
    deleting a version.  Home folder encryption was tested with real
    sign-ins at the console: signing in unlocks the folder, signing out
-   locks it, a new password opens it, and a folder can be encrypted at
-   its owner's next sign-in.  Next: recovery keys; see DESIGN.md.)*
+   locks it, a new password opens it, a folder can be encrypted at
+   its owner's next sign-in, and a recovery key sets a new password when
+   the old one is forgotten.)*
 5. **Desktop prototype** — a live image that boots straight into a
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for
