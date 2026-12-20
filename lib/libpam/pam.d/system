@@ -3,26 +3,31 @@
 # System-wide defaults
 #
 
-# pam_zfs_key unlocks a home folder that is encrypted with the account's
-# password (ZFS native encryption, one file system per home folder, named
-# after the account under zroot/home), mounts it when the first session
-# starts and locks it again when the last one ends.  Home folders that
-# aren't encrypted that way are left alone.  use_first_pass makes it take
-# the password pam_unix was given rather than ask again, and never ask
-# when there was none, such as when signing in with an SSH key.  The
-# leading "-" keeps the policy working on systems built without ZFS.
+# An encrypted home folder (ZFS native encryption, one file system per
+# home folder, named after the account under zroot/home) has a key of its
+# own, kept in /home/.keys locked with the account's password and with a
+# recovery key.  pam_ut_home opens the key with the password pam_unix was
+# given and hands it on in the password's place; pam_zfs_key unlocks the
+# home folder with it, mounts it when the first session starts and locks
+# it again when the last one ends.  Home folders that aren't encrypted are
+# left alone.  use_first_pass makes pam_zfs_key take what it's handed
+# rather than ask, and never ask when there was nothing, such as when
+# signing in with an SSH key.  The leading "-" keeps the policy working on
+# systems built without ZFS.
 #
-# Before that, pam_ut_sign_in encrypts the home folder if its owner or an
-# administrator asked for that to happen at the next sign-in ("ut
-# encryption on NAME --at-sign-in"), when the password is at hand and
+# pam_ut_home also encrypts the home folder as the session starts, if its
+# owner or an administrator asked for that to happen at the next sign-in
+# ("ut encryption on NAME --at-sign-in"), when the password is at hand and
 # the folder isn't in use yet.  It keeps the password from the auth step
-# for the session only when that is waiting to be done.
+# for the session only when that is waiting to be done.  When the password
+# changes, it locks the key with the new one, and refuses the change if
+# the current password doesn't open it.
 
 # auth
 #auth		sufficient	pam_krb5.so		no_warn try_first_pass
 #auth		sufficient	pam_ssh.so		no_warn try_first_pass
 auth		required	pam_unix.so		no_warn try_first_pass nullok
-auth		optional	pam_ut_sign_in.so
+auth		optional	pam_ut_home.so
 -auth		optional	pam_zfs_key.so		use_first_pass
 
 # account
@@ -34,10 +39,10 @@ account		required	pam_unix.so
 #session	optional	pam_ssh.so		want_agent
 session		required	pam_lastlog.so		no_fail
 session         required        pam_xdg.so
-session		optional	pam_ut_sign_in.so
+session		optional	pam_ut_home.so
 -session	optional	pam_zfs_key.so		use_first_pass
 
 # password
 #password	sufficient	pam_krb5.so		no_warn try_first_pass
 password	required	pam_unix.so		no_warn try_first_pass
--password	optional	pam_zfs_key.so		use_first_pass
+password	required	pam_ut_home.so

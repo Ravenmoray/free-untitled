@@ -1,0 +1,123 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 20, 2026
+.Dt PAM_UT_HOME 8
+.Os
+.Sh NAME
+.Nm pam_ut_home
+.Nd open, re-lock and encrypt home folders
+.Sh SYNOPSIS
+.Op Ar service-name
+.Ar module-type
+.Ar control-flag
+.Pa pam_ut_home
+.Op Ar arguments
+.Sh DESCRIPTION
+An encrypted home folder has a random key of its own.
+The key is kept in a key file named after the account in
+.Pa /home/.keys ,
+locked with the person's password and with a recovery key that was shown
+to them once.
+The
+.Nm
+module opens the key with the password, so that
+.Xr pam_zfs_key 8
+can unlock the home folder, and locks it with the new password when the
+password changes.
+It also encrypts a home folder as its owner signs in, when they or an
+administrator asked for that with
+.Dl ut encryption on NAME --at-sign-in
+which the system services record as a file named after the account in
+.Pa /var/db/utd/encrypt-at-sign-in .
+.Pp
+All of its work is done by the helper,
+.Pa /usr/local/libexec/ut-home ,
+which it runs with the account name in
+.Ev PAM_USER
+and secrets on its standard input.
+.Pp
+The authentication function does nothing unless authentication was given
+a password.
+If the account has a key file, it has the helper open the key with the
+password, and puts the key, in hexadecimal, in the password's place, for
+.Xr pam_zfs_key 8
+after it.
+OpenPAM forgets both once authentication is over.
+If the home folder is waiting to be encrypted, it keeps a copy of the
+password for the session function.
+.Pp
+The session function hands that copy to the helper, which asks the
+system services to encrypt the home folder, and shows the person each
+line the helper prints, even with
+.Dv PAM_SILENT .
+Encrypting takes as long as copying the home folder does, and shows a
+recovery key; the module then asks the person to press Return once they
+have written it down.
+It opens the new key for
+.Xr pam_zfs_key 8
+as the authentication function would have.
+If the account's password didn't open the key at authentication, which
+happens only if the password was changed some other way, the session
+function says how to unlock the home folder.
+.Pp
+The password function refuses a change unless the current password,
+which
+.Xr pam_unix 8
+asks for before it, opens the key, so the home folder can't be left
+opening with another password than the account's.
+When root changes someone's password,
+.Xr pam_unix 8
+doesn't ask for the current one, so the change is refused, and
+.Dl ut user set-password NAME --current-password
+is the way to make it.
+Once the password has changed, the module locks the key with the new
+one.
+.Pp
+For accounts without a key file and with nothing waiting, every function
+does nothing.
+The authentication and session functions never refuse a sign-in.
+.Pp
+The following options may be passed to the module:
+.Bl -tag -width ".Cm requests Ns = Ns Ar dir"
+.It Cm keys Ns = Ns Ar dir
+Look for key files in
+.Ar dir
+instead.
+.It Cm requests Ns = Ns Ar dir
+Look for requests to encrypt a home folder in
+.Ar dir
+instead.
+.It Cm keys_only
+Never encrypt a home folder; only open and re-lock keys.
+.Pa /etc/pam.d/sshd
+uses it, as home folders are only encrypted at sign-in at the computer.
+.It Cm helper Ns = Ns Ar program
+Run
+.Ar program
+instead of the helper.
+.El
+.Pp
+Its place in
+.Pa /etc/pam.d/system
+is after
+.Xr pam_unix 8
+for authentication and passwords, and before
+.Xr pam_zfs_key 8
+for authentication and the session.
+.Sh FILES
+.Bl -tag -width ".Pa /var/db/utd/encrypt-at-sign-in" -compact
+.It Pa /home/.keys
+key files, readable by root only
+.It Pa /var/db/utd/encrypt-at-sign-in
+requests to encrypt home folders at sign-in
+.It Pa /usr/local/libexec/ut-home
+the helper
+.El
+.Sh SEE ALSO
+.Xr login 1 ,
+.Xr passwd 1 ,
+.Xr pam 3 ,
+.Xr pam.conf 5 ,
+.Xr pam_unix 8 ,
+.Xr pam_zfs_key 8

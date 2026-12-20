@@ -1,0 +1,435 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Opens a person's encrypted home folder with their password, and
+ * encrypts it as they sign in when they asked for that.
+ *
+ * An encrypted home folder has a random key of its own, kept in a key
+ * file named after the account in /home/.keys, locked with the person's
+ * password and with a recovery key.  At authentication, this module has
+ * the helper open the key with the password, and puts the key in the
+ * password's place for pam_zfs_key, after it, which unlocks the home
+ * folder with it.  When the password changes, the helper locks the key
+ * with the new one.
+ *
+ * "ut encryption on NAME --at-sign-in" asks for a home folder to be
+ * encrypted at its owner's next sign-in, as a file named after the
+ * account in /var/db/utd/encrypt-at-sign-in.  OpenPAM forgets the
+ * password once authentication is over, so for such a person the auth
+ * step keeps a copy.  The session step hands it to the helper, which asks
+ * the system services to encrypt the home folder and prints what the
+ * person should see, recovery key included, and then opens the new key
+ * for pam_zfs_key.
+ *
+ * Nothing here ever refuses a sign-in; it refuses a password change that
+ * would leave the home folder opening with another password than the
+ * account's.
+ */
+
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define PAM_SM_AUTH
+#define PAM_SM_SESSION
+#define PAM_SM_PASSWORD
+
+#include <security/pam_appl.h>
+#include <security/pam_modules.h>
+#include <security/openpam.h>
+
+#define DEFAULT_REQUESTS	"/var/db/utd/encrypt-at-sign-in"
+#define DEFAULT_KEYS		"/home/.keys"
+#define DEFAULT_HELPER		"/usr/local/libexec/ut-home"
+#define PASSWORD_DATA		"pam_ut_home_password"
+#define KEY_FAILED_DATA		"pam_ut_home_key_failed"
+
+/* The helper's exit statuses. */
+#define HELPER_OK		0	/* done */
+#define HELPER_WRONG		1	/* the password doesn't open the key */
+#define HELPER_SHOWN_KEY	10	/* sign-in: it showed a recovery key */
+
+/* A key, in hexadecimal, as the helper prints it. */
+#define KEY_CHARS		64
+
+/* The data KEY_FAILED_DATA is set to. */
+static int key_failed = 1;
+
+static void
+free_password(pam_handle_t *pamh __unused, void *data, int status __unused)
+{
+	explicit_bzero(data, strlen(data));
+	free(data);
+}
+
+static int
+valid_user(const char *user)
+{
+	return (*user != '\0' && strchr(user, '/') == NULL &&
+	    strcmp(user, ".") != 0 && strcmp(user, "..") != 0);
+}
+
+static const char *
+option(pam_handle_t *pamh, const char *name, const char *dflt)
+{
+	const char *v;
+
+	return ((v = openpam_get_option(pamh, name)) != NULL ? v : dflt);
+}
+
+/* Is there a file named after the account in the folder an option names? */
+static int
+has_file(pam_handle_t *pamh, const char *opt, const char *dflt,
+    const char *user)
+{
+	char path[PATH_MAX];
+	struct stat st;
+
+	if (!valid_user(user) || snprintf(path, sizeof(path), "%s/%s",
+	    option(pamh, opt, dflt), user) >= (int)sizeof(path))
+		return (0);
+	return (lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+}
+
+/*
+ * Run the helper with input on its standard input, and return its exit
+ * status, or -1.  Unless out is given, each line it prints is shown to
+ * the person as it prints it; otherwise out gets what it prints.
+ */
+static int
+run_helper(pam_handle_t *pamh, const char *mode, const char *user,
+    const char *input, size_t inlen, char *out, size_t outsize)
+{
+	struct sigaction ign, opipe;
+	char line[PAM_MAX_MSG_SIZE], buf[512];
+	char *env[3] = { NULL, NULL, NULL };
+	const char *helper;
+	size_t len;
+	ssize_t n;
+	pid_t pid;
+	int in[2] = { -1, -1 }, outp[2] = { -1, -1 }, status, i, r, ret;
+
+	ret = -1;
+	helper = option(pamh, "helper", DEFAULT_HELPER);
+	if (asprintf(&env[0], "PAM_USER=%s", user) < 0 ||
+	    asprintf(&env[1], "UT_HOME_KEYS=%s",
+	    option(pamh, "keys", DEFAULT_KEYS)) < 0) {
+		openpam_log(PAM_LOG_ERROR, "asprintf(): %m");
+		goto done;
+	}
+	if (pipe(in) != 0 || pipe(outp) != 0) {
+		openpam_log(PAM_LOG_ERROR, "pipe(): %m");
+		goto done;
+	}
+	/* A helper that exits early mustn't end the sign-in. */
+	ign.sa_handler = SIG_IGN;
+	ign.sa_flags = 0;
+	(void)sigemptyset(&ign.sa_mask);
+	(void)sigaction(SIGPIPE, &ign, &opipe);
+	if ((pid = fork()) == -1) {
+		openpam_log(PAM_LOG_ERROR, "fork(): %m");
+		(void)sigaction(SIGPIPE, &opipe, NULL);
+		goto done;
+	}
+	if (pid == 0) {
+		(void)sigaction(SIGPIPE, &opipe, NULL);
+		if (dup2(in[0], STDIN_FILENO) == -1 ||
+		    dup2(outp[1], STDOUT_FILENO) == -1)
+			_exit(127);
+		i = open("/dev/null", O_WRONLY);
+		if (i == -1 || dup2(i, STDERR_FILENO) == -1)
+			_exit(127);
+		closefrom(STDERR_FILENO + 1);
+		execle(helper, helper, mode, (char *)NULL, env);
+		_exit(127);
+	}
+	(void)close(in[0]);
+	(void)close(outp[1]);
+	in[0] = outp[1] = -1;
+
+	/* Passwords are far smaller than a pipe holds, so this won't block. */
+	(void)write(in[1], input, inlen);
+	(void)close(in[1]);
+	in[1] = -1;
+
+	len = 0;
+	for (;;) {
+		n = read(outp[0], buf, sizeof(buf));
+		if (n == -1 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			break;
+		for (i = 0; i < n; i++) {
+			if (out != NULL) {
+				if (len < outsize - 1)
+					out[len++] = buf[i];
+				continue;
+			}
+			if (buf[i] == '\n' || len == sizeof(line) - 1) {
+				line[len] = '\0';
+				(void)pam_info(pamh, "%s", line);
+				len = 0;
+				if (buf[i] == '\n')
+					continue;
+			}
+			line[len++] = buf[i];
+		}
+	}
+	explicit_bzero(buf, sizeof(buf));
+	if (out != NULL)
+		out[len] = '\0';
+	else if (len > 0) {
+		line[len] = '\0';
+		(void)pam_info(pamh, "%s", line);
+	}
+	while ((r = waitpid(pid, &status, 0)) == -1 && errno == EINTR)
+		;
+	(void)sigaction(SIGPIPE, &opipe, NULL);
+	if (r != -1 && WIFEXITED(status))
+		ret = WEXITSTATUS(status);
+	if (ret != HELPER_OK && ret != HELPER_WRONG &&
+	    ret != HELPER_SHOWN_KEY)
+		openpam_log(PAM_LOG_ERROR, "%s %s failed for %s", helper, mode,
+		    user);
+done:
+	for (i = 0; i < 2; i++) {
+		if (in[i] != -1)
+			(void)close(in[i]);
+		if (outp[i] != -1)
+			(void)close(outp[i]);
+	}
+	free(env[0]);
+	free(env[1]);
+	return (ret);
+}
+
+/*
+ * Open a home folder's key with a password, into key, which holds
+ * KEY_CHARS + 2.  Returns HELPER_OK, HELPER_WRONG, or -1.
+ */
+static int
+open_key(pam_handle_t *pamh, const char *user, const char *password,
+    char *key, size_t size)
+{
+	int r;
+
+	r = run_helper(pamh, "key", user, password, strlen(password), key,
+	    size);
+	if (r == HELPER_OK) {
+		key[strcspn(key, "\n")] = '\0';
+		if (strlen(key) == KEY_CHARS)
+			return (HELPER_OK);
+		openpam_log(PAM_LOG_ERROR, "the helper printed no key for %s",
+		    user);
+	}
+	explicit_bzero(key, size);
+	return (r == HELPER_WRONG ? HELPER_WRONG : -1);
+}
+
+PAM_EXTERN int
+pam_sm_authenticate(pam_handle_t *pamh, int flags __unused,
+    int argc __unused, const char *argv[] __unused)
+{
+	char key[KEY_CHARS + 2];
+	const void *password;
+	const char *user;
+	char *copy;
+
+	/* Nothing is kept from an earlier attempt. */
+	(void)pam_set_data(pamh, PASSWORD_DATA, NULL, NULL);
+	(void)pam_set_data(pamh, KEY_FAILED_DATA, NULL, NULL);
+	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
+	    !valid_user(user))
+		return (PAM_IGNORE);
+	if (pam_get_item(pamh, PAM_AUTHTOK, &password) != PAM_SUCCESS ||
+	    password == NULL || *(const char *)password == '\0')
+		return (PAM_IGNORE);
+
+	if (openpam_get_option(pamh, "keys_only") == NULL &&
+	    has_file(pamh, "requests", DEFAULT_REQUESTS, user) &&
+	    (copy = strdup(password)) != NULL &&
+	    pam_set_data(pamh, PASSWORD_DATA, copy, free_password) !=
+	    PAM_SUCCESS)
+		free_password(pamh, copy, 0);
+
+	if (has_file(pamh, "keys", DEFAULT_KEYS, user)) {
+		switch (open_key(pamh, user, password, key, sizeof(key))) {
+		case HELPER_OK:
+			/* For pam_zfs_key; OpenPAM forgets it after auth. */
+			(void)pam_set_item(pamh, PAM_AUTHTOK, key);
+			break;
+		case HELPER_WRONG:
+			/* Said in the session, if the password was right. */
+			(void)pam_set_data(pamh, KEY_FAILED_DATA, &key_failed,
+			    NULL);
+			break;
+		}
+		explicit_bzero(key, sizeof(key));
+	}
+	return (PAM_IGNORE);
+}
+
+PAM_EXTERN int
+pam_sm_setcred(pam_handle_t *pamh __unused, int flags __unused,
+    int argc __unused, const char *argv[] __unused)
+{
+	return (PAM_IGNORE);
+}
+
+PAM_EXTERN int
+pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
+    int argc __unused, const char *argv[] __unused)
+{
+	char key[KEY_CHARS + 2], *resp;
+	const void *password, *failed;
+	const char *user;
+
+	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
+	    !valid_user(user))
+		return (PAM_IGNORE);
+	if (pam_get_data(pamh, PASSWORD_DATA, &password) == PAM_SUCCESS &&
+	    password != NULL) {
+		/*
+		 * Shown even with PAM_SILENT: signing in takes a while, the
+		 * person must know not to turn off the computer, and the
+		 * recovery key is shown only now.
+		 */
+		if (run_helper(pamh, "sign-in", user, password,
+		    strlen(password), NULL, 0) == HELPER_SHOWN_KEY &&
+		    pam_prompt(pamh, PAM_PROMPT_ECHO_ON, &resp,
+		    "Press Return once you have written it down. ") ==
+		    PAM_SUCCESS)
+			free(resp);
+		if (has_file(pamh, "keys", DEFAULT_KEYS, user) &&
+		    open_key(pamh, user, password, key, sizeof(key)) ==
+		    HELPER_OK)
+			(void)pam_set_item(pamh, PAM_AUTHTOK, key);
+		explicit_bzero(key, sizeof(key));
+		(void)pam_set_data(pamh, PASSWORD_DATA, NULL, NULL);
+	} else if (pam_get_data(pamh, KEY_FAILED_DATA, &failed) ==
+	    PAM_SUCCESS && failed != NULL) {
+		(void)pam_info(pamh, "Your home folder stays locked: it "
+		    "doesn't open with the password you signed in with, so "
+		    "the password must have been changed some other way. "
+		    "Unlock it with the one before that: "
+		    "ut encryption unlock %s", user);
+		(void)pam_info(pamh, "Or set a new password with your "
+		    "recovery key: ut encryption recover %s", user);
+		(void)pam_set_data(pamh, KEY_FAILED_DATA, NULL, NULL);
+	}
+	return (PAM_IGNORE);
+}
+
+PAM_EXTERN int
+pam_sm_close_session(pam_handle_t *pamh __unused, int flags __unused,
+    int argc __unused, const char *argv[] __unused)
+{
+	return (PAM_IGNORE);
+}
+
+/*
+ * After pam_unix: first make sure the current password, which it asked
+ * for, opens the key, so the change can't leave the home folder opening
+ * with another password than the account's; then lock the key with the
+ * new password.
+ */
+PAM_EXTERN int
+pam_sm_chauthtok(pam_handle_t *pamh, int flags,
+    int argc __unused, const char *argv[] __unused)
+{
+	char key[KEY_CHARS + 2], *input;
+	const void *old, *new;
+	const char *user;
+	size_t oldlen, newlen;
+	int r;
+
+	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
+	    !has_file(pamh, "keys", DEFAULT_KEYS, user))
+		return (PAM_IGNORE);
+	/* pam_unix doesn't ask root for the current password. */
+	if (pam_get_item(pamh, PAM_OLDAUTHTOK, &old) != PAM_SUCCESS ||
+	    old == NULL || *(const char *)old == '\0') {
+		(void)pam_error(pamh, "%s's home folder is encrypted, and opens "
+		    "with the current password, which wasn't asked for, so the "
+		    "password wasn't changed. Change it with: "
+		    "ut user set-password %s --current-password", user, user);
+		return (PAM_AUTHTOK_ERR);
+	}
+
+	if (flags & PAM_PRELIM_CHECK) {
+		r = open_key(pamh, user, old, key, sizeof(key));
+		explicit_bzero(key, sizeof(key));
+		switch (r) {
+		case HELPER_OK:
+			return (PAM_SUCCESS);
+		case HELPER_WRONG:
+			(void)pam_error(pamh, "The home folder doesn't open with "
+			    "the current password, so the password wasn't "
+			    "changed. Set a new one with the recovery key: "
+			    "ut encryption recover %s", user);
+			break;
+		default:
+			(void)pam_error(pamh, "The home folder's key couldn't be "
+			    "read, so the password wasn't changed.");
+		}
+		return (PAM_AUTHTOK_ERR);
+	}
+
+	if ((flags & PAM_UPDATE_AUTHTOK) == 0)
+		return (PAM_IGNORE);
+	if (pam_get_item(pamh, PAM_AUTHTOK, &new) != PAM_SUCCESS ||
+	    new == NULL)
+		return (PAM_AUTHTOK_ERR);
+	oldlen = strlen(old);
+	newlen = strlen(new);
+	if ((input = malloc(oldlen + 1 + newlen)) == NULL)
+		return (PAM_BUF_ERR);
+	memcpy(input, old, oldlen + 1);
+	memcpy(input + oldlen + 1, new, newlen);
+	r = run_helper(pamh, "rekey", user, input, oldlen + 1 + newlen, key,
+	    sizeof(key));
+	explicit_bzero(input, oldlen + 1 + newlen);
+	free(input);
+	explicit_bzero(key, sizeof(key));
+	if (r == HELPER_OK)
+		return (PAM_SUCCESS);
+	(void)pam_error(pamh, "The password was changed, but the home folder's "
+	    "key couldn't be locked with it, so the home folder opens only "
+	    "with the old one. Set the password again with the recovery key, "
+	    "which puts that right: ut encryption recover %s", user);
+	return (PAM_AUTHTOK_ERR);
+}
+
+PAM_MODULE_ENTRY("pam_ut_home");
