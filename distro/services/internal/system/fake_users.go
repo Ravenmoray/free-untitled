@@ -204,7 +204,7 @@ func (f *Fake) Password(name string) (string, error) {
 	return PasswordState(hash), nil
 }
 
-func (f *Fake) SetPassword(name, password string) error {
+func (f *Fake) SetPassword(name, password, current string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.fail("password", name); err != nil {
@@ -216,20 +216,22 @@ func (f *Fake) SetPassword(name, password string) error {
 	if _, ok := f.acct.users[name]; !ok {
 		return fmt.Errorf("pw: no such user `%s'", name)
 	}
-	// As on FreeBSD, a home folder encrypted with the password gets the
-	// new one as its key, and that needs it unlocked.
-	fh := f.fsHomes[name]
-	if fh != nil && fh.encrypted {
-		switch {
-		case !fh.unlocked:
-			return fmt.Errorf("%s's home folder is encrypted with the current password and is locked: %w", name, ErrHomeLocked)
-		case len(password) < MinKeyPassword:
-			return fmt.Errorf("%s's home folder is encrypted with the password, so it needs at least %d characters", name, MinKeyPassword)
+	// As on FreeBSD, an encrypted home folder's key is locked with the
+	// new password, which needs the current one to open it.
+	if fh := f.fsHomes[name]; fh != nil && fh.encrypted {
+		if current == "" {
+			return ErrCurrentPasswordNeeded
+		}
+		_, key, err := f.openKey(name, current)
+		if err != nil {
+			return err
 		}
 		if err := f.fail("rekey", name); err != nil {
-			return fmt.Errorf("couldn't change the home folder's key, so the password wasn't changed: %w", err)
+			return err
 		}
-		fh.key = password
+		if err := fh.keyFile.SetPassword(key, password, fakeKeyIterations); err != nil {
+			return err
+		}
 	}
 	f.acct.hashes[name] = f.acct.hash(password)
 	return nil

@@ -75,6 +75,9 @@ type Arg struct {
 	// when it's true: a required argument isn't required then, and the
 	// CLI doesn't ask for it.
 	Unless string `json:"unless,omitempty"`
+	// Twice marks a secret that is new, such as a new password, so
+	// people type it twice to catch a mistake.
+	Twice bool `json:"twice,omitempty"`
 }
 
 // Needed reports whether a required argument has to be given, which it

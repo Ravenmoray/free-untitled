@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestEncryptAtSignIn(t *testing.T) {
 		t.Fatal("a dry run asked for it")
 	}
 	resp := wantOK(t, call(e, ada, "encryption on", later))
-	wantText(t, resp, "when you next sign in", "If you forget your password", "ut encryption off ada")
+	wantText(t, resp, "when you next sign in", "shows you a recovery key", "if you forget your password", "ut encryption off ada")
 	requested := resp.Change.ID
 	if st := homeState(t, sys, "ada"); !st.EncryptAtSignIn || st.Encrypted {
 		t.Fatalf("after asking: %+v", st)
@@ -66,7 +65,6 @@ func TestEncryptAtSignIn(t *testing.T) {
 	// At sign-in it waits for a time when it can be done, and says why.
 	wantText(t, wantErr(t, signIn(adaPW), protocol.ErrUsage), "you're signed in somewhere else")
 	sys.SetSignedIn("ada", false)
-	wantText(t, wantErr(t, signIn("short"), protocol.ErrUsage), "shorter than the 8 characters", "passwd")
 	sys.SetHomeSpace(1<<30, 1<<29)
 	wantText(t, wantErr(t, signIn(adaPW), protocol.ErrUsage), "isn't room", "next time you sign in")
 	sys.SetHomeSpace(1<<20, 10<<30)
@@ -75,16 +73,19 @@ func TestEncryptAtSignIn(t *testing.T) {
 		t.Fatalf("after refusals: %+v", st)
 	}
 
+	// A dry run, as ut-home does first, makes no recovery key.
+	if rk := recoveryKeyOf(t, wantOK(t, call(e, root, "encryption sign-in", map[string]string{"name": "ada", "password": adaPW}, dryRun))); rk != "" {
+		t.Fatal("a dry run made a recovery key")
+	}
 	resp = wantOK(t, signIn(adaPW))
 	if resp.Change == nil || resp.Change.Summary != "Encrypted ada's home folder at sign-in" {
 		t.Fatalf("sign-in change: %+v", resp.Change)
 	}
-	if st := homeState(t, sys, "ada"); !st.Encrypted || st.EncryptAtSignIn || sys.HomeKey("ada") != adaPW {
+	rk := recoveryKeyOf(t, resp)
+	if st := homeState(t, sys, "ada"); !st.Encrypted || st.EncryptAtSignIn || !st.RecoveryKey || !sys.HomeOpensWith("ada", adaPW) || !sys.HomeRecoversWith("ada", rk) {
 		t.Fatalf("after sign-in: %+v", st)
 	}
-	if hist, _ := json.Marshal(wantOK(t, call(e, root, "history", nil))); strings.Contains(string(hist), adaPW) {
-		t.Fatal("the password is in the history")
-	}
+	notRecorded(t, e, adaPW, rk)
 	wantText(t, wantOK(t, signIn(adaPW)), "Nothing to do")
 
 	// The request was carried out, so it can't be undone any more; the

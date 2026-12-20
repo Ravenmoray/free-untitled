@@ -65,6 +65,7 @@ func newTestHost(t *testing.T) testHost {
 	log := filepath.Join(dir, "pw.log")
 	pw := `#!/bin/sh
 echo "$*" >> "` + log + `"
+if [ -e "` + filepath.Join(dir, "pw.fail") + `" ]; then echo "pw: it failed" >&2; exit 1; fi
 case "$*" in
 usernext*) echo 1002:1002 ;;
 *" -h 0"|*" -H 0") read -r line; echo "stdin:$line" >> "` + log + `" ;;
@@ -114,7 +115,7 @@ func TestHostReadsAccounts(t *testing.T) {
 
 func TestHostPasswordsGoThroughStdin(t *testing.T) {
 	h := newTestHost(t)
-	if err := h.SetPassword("ada", "s3cret pass"); err != nil {
+	if err := h.SetPassword("ada", "s3cret pass", ""); err != nil {
 		t.Fatal(err)
 	}
 	got := h.calls(t)
@@ -122,7 +123,7 @@ func TestHostPasswordsGoThroughStdin(t *testing.T) {
 	if got != want {
 		t.Fatalf("pw calls:\n%s\nwant:\n%s", got, want)
 	}
-	if err := h.SetPassword("ada", "two\nlines"); err == nil {
+	if err := h.SetPassword("ada", "two\nlines", ""); err == nil {
 		t.Fatal("a password with a line break must be refused")
 	}
 

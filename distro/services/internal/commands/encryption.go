@@ -1,12 +1,14 @@
 package commands
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/effect"
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/registry"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/system"
@@ -14,10 +16,12 @@ import (
 
 // ---- encryption ---------------------------------------------------------
 //
-// Each person's home folder can be encrypted with their password (ZFS
-// native encryption, a file system per home folder): it unlocks when they
-// sign in with the password and locks when they sign out.  The whole
-// disk, with GELI, is only set up when installing; see DESIGN.md.
+// Each person's home folder can be encrypted (ZFS native encryption, a
+// file system per home folder, with a key of its own): it unlocks when
+// they sign in with their password and locks when they sign out.  Its key
+// also opens with a recovery key, shown to them once, for when the
+// password is forgotten; see system.Homes and homekey.  The whole disk,
+// with GELI, is only set up when installing; see DESIGN.md.
 
 // Effect kinds.
 const (
@@ -26,7 +30,68 @@ const (
 	// target: account name; "requested" while the home folder is to be
 	// encrypted when its owner next signs in, else absent
 	KindHomeEncryptAtSignIn = "home-encryption-request"
+	// target: account name; "set" while an encrypted home folder's key
+	// opens with a recovery key, else absent
+	KindHomeRecoveryKey = "home-recovery-key"
 )
+
+// secrets are what a step is given as its one secret, which is never
+// recorded, when it needs more than a password: the current password, a
+// recovery key, or a new recovery key's public half.
+type secrets struct {
+	Password       string `json:"password,omitempty"`
+	Current        string `json:"current,omitempty"`
+	RecoveryKey    string `json:"recovery_key,omitempty"`
+	RecoveryPublic []byte `json:"recovery_public,omitempty"`
+}
+
+func (s secrets) encode() string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err) // strings and bytes always marshal
+	}
+	return string(b)
+}
+
+func decodeSecrets(secret string) (secrets, error) {
+	var s secrets
+	if err := json.Unmarshal([]byte(secret), &s); err != nil {
+		return s, errors.New("the step's secret isn't in the form it should be")
+	}
+	return s, nil
+}
+
+// newRecoveryKey makes a recovery key for a plan, but not for a dry run:
+// a recovery key is shown once, when the change that makes it is made.
+func newRecoveryKey(ctx *core.Context) (recoveryKey string, public []byte, err error) {
+	if ctx.DryRun {
+		return "", nil, nil
+	}
+	return homekey.NewRecoveryKey()
+}
+
+// recoveryNote shows a new recovery key to whoever made it, and
+// recoveryData gives it to programs.
+func recoveryNote(ctx *core.Context, name, recoveryKey string) string {
+	if recoveryKey == "" {
+		return ""
+	}
+	if ctx.Actor.User == name {
+		return "Your recovery key: " + recoveryKey + "\n" +
+			"Write it down and keep it somewhere safe, away from the computer. If you forget your password, it opens your home folder. It isn't shown again."
+	}
+	return fmt.Sprintf("%s's recovery key: %s\n"+
+		"Give it to %s to write down and keep somewhere safe, away from the computer. If the password is forgotten, it opens the home folder. It isn't shown again. "+
+		"%s can replace it with one only they have seen: %s encryption new-recovery-key %s",
+		name, recoveryKey, name, name, core.CLIName, name)
+}
+
+func recoveryData(recoveryKey string) any {
+	if recoveryKey == "" {
+		return nil
+	}
+	return map[string]any{"recovery_key": recoveryKey}
+}
 
 // homeEncryptionHandler encrypts home folders.  Encrypting needs the
 // person's password, so it can't be the way an undo goes; decrypting
@@ -66,7 +131,11 @@ func (h homeEncryptionHandler) Apply(name string, to effect.State) error {
 	return refusedMove(h.sys.DecryptHome(u), name, "decrypted")
 }
 
-func (h homeEncryptionHandler) ApplySecret(name string, to effect.State, password string) error {
+func (h homeEncryptionHandler) ApplySecret(name string, to effect.State, secret string) error {
+	s, err := decodeSecrets(secret)
+	if err != nil {
+		return err
+	}
 	u, _, ok, err := h.home(name)
 	if err != nil {
 		return err
@@ -74,8 +143,8 @@ func (h homeEncryptionHandler) ApplySecret(name string, to effect.State, passwor
 	if !ok {
 		return fmt.Errorf("there is no account %s", name)
 	}
-	return wrongPassword(refusedMove(h.sys.EncryptHome(u, password), name, "encrypted"),
-		"The home folder is encrypted with the password "+name+" signs in with.")
+	return wrongPassword(refusedMove(h.sys.EncryptHome(u, s.Password, s.RecoveryPublic), name, "encrypted"),
+		"The home folder opens with the password "+name+" signs in with.")
 }
 
 // refusedMove turns the reasons a home folder can't be moved into the
@@ -114,7 +183,7 @@ func wrongPassword(err error, fix string) error {
 
 func (homeEncryptionHandler) Describe(name string, from, to effect.State) string {
 	if to.Value == "on" {
-		return "Encrypt " + name + "'s home folder with their password, and delete the unencrypted copy"
+		return "Encrypt " + name + "'s home folder, to open with their password or a recovery key, and delete the unencrypted copy"
 	}
 	return "Turn off encryption for " + name + "'s home folder, keeping its files"
 }
@@ -160,7 +229,7 @@ func (h homeLockHandler) ApplySecret(name string, to effect.State, password stri
 	if !ok {
 		return fmt.Errorf("there is no account %s", name)
 	}
-	return wrongPassword(h.sys.UnlockHome(u, password), "It unlocks with the password it was encrypted with.")
+	return wrongPassword(h.sys.UnlockHome(u, password), "It unlocks with the password "+name+" signs in with.")
 }
 
 func (homeLockHandler) Describe(name string, from, to effect.State) string {
@@ -211,6 +280,73 @@ func (homeRequestHandler) CanRestore(from, to effect.State) bool { return true }
 
 func (homeRequestHandler) SharedByVersions() bool { return true }
 
+// homeRecoveryKeyHandler replaces recovery keys, which needs the
+// password the home folder's key opens with.
+type homeRecoveryKeyHandler struct{ sys system.System }
+
+func (h homeRecoveryKeyHandler) Read(name string) (effect.State, error) {
+	_, st, ok, err := homeEncryptionHandler(h).home(name)
+	if err != nil || !ok || !st.Encrypted || !st.RecoveryKey {
+		return effect.Absent, err
+	}
+	return effect.Is("set"), nil
+}
+
+func (h homeRecoveryKeyHandler) Apply(name string, to effect.State) error {
+	return fmt.Errorf("making a recovery key for %s's home folder needs their password", name)
+}
+
+func (h homeRecoveryKeyHandler) ApplySecret(name string, to effect.State, secret string) error {
+	s, err := decodeSecrets(secret)
+	if err != nil {
+		return err
+	}
+	u, _, ok, err := homeEncryptionHandler(h).home(name)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("there is no account %s", name)
+	}
+	return wrongPassword(h.sys.NewRecoveryKey(u, s.Password, s.RecoveryPublic),
+		"It's the password "+name+" signs in with.")
+}
+
+func (homeRecoveryKeyHandler) Describe(name string, from, to effect.State) string {
+	return "Make a new recovery key for " + name + "'s home folder, so the old one stops working"
+}
+
+func (homeRecoveryKeyHandler) CanRestore(from, to effect.State) bool { return false }
+
+func (homeRecoveryKeyHandler) SharedByVersions() bool { return true }
+
+// recoveryRefused turns what's wrong with a recovery key into the usage
+// errors the commands give.
+func recoveryRefused(err error, name string) error {
+	var fe *homekey.FormatError
+	switch {
+	case errors.As(err, &fe):
+		return badRecoveryKey(fe)
+	case errors.Is(err, homekey.ErrWrongRecoveryKey):
+		return core.Usage(fmt.Sprintf("Check it and try again. It's the one shown when the home folder was encrypted, or the last one made with '%s encryption new-recovery-key'.", core.CLIName),
+			"That isn't the recovery key for %s's home folder, so nothing was changed.", name)
+	case errors.Is(err, homekey.ErrNoRecoveryKey):
+		return noRecoveryKey(name)
+	}
+	return err
+}
+
+func badRecoveryKey(fe *homekey.FormatError) error {
+	return core.Usage("A recovery key is 24 letters and digits, in groups of four, such as 7KQ2-M9XD-4HPA-W1TS-QE8C-B2VN.",
+		"That isn't a recovery key: %s.", fe.Reason)
+}
+
+func noRecoveryKey(name string) error {
+	return core.Usage(fmt.Sprintf("Set a new password with the current one instead: %s user set-password %s --current-password\nThen make a recovery key: %s encryption new-recovery-key %s",
+		core.CLIName, name, core.CLIName, name),
+		"%s's home folder has no recovery key.", name)
+}
+
 // ---- commands -------------------------------------------------------------
 
 // encryptionStatus is what "encryption status" reports.
@@ -224,6 +360,9 @@ type homeStatus struct {
 	Path      string `json:"path"`
 	Encrypted bool   `json:"encrypted"`
 	Unlocked  bool   `json:"unlocked"`
+	// RecoveryKey is true when it's encrypted and also opens with a
+	// recovery key.
+	RecoveryKey bool `json:"has_recovery_key"`
 	// AtSignIn is true when it's to be encrypted at its owner's next
 	// sign-in.
 	AtSignIn bool   `json:"encrypt_at_sign_in,omitempty"`
@@ -245,7 +384,7 @@ func homeStatuses(sys system.System) ([]homeStatus, error) {
 			return nil, err
 		}
 		out = append(out, homeStatus{User: u.Name, Path: u.Home, Encrypted: st.Encrypted, Unlocked: st.Unlocked,
-			AtSignIn: st.EncryptAtSignIn, Problem: st.Problem})
+			RecoveryKey: st.RecoveryKey, AtSignIn: st.EncryptAtSignIn, Problem: st.Problem})
 	}
 	return out, nil
 }
@@ -288,7 +427,7 @@ func encryptionCommands(sys system.System) []*core.Command {
 		{
 			Spec: registry.Spec{
 				Name:    "encryption on",
-				Summary: "Encrypt a person's home folder with their password, now or when they next sign in",
+				Summary: "Encrypt a person's home folder, to open with their password, now or when they next sign in",
 				Args: []registry.Arg{
 					userArg(),
 					{Name: "password", Kind: registry.Secret, Required: true, Unless: "at-sign-in",
@@ -310,18 +449,21 @@ func encryptionCommands(sys system.System) []*core.Command {
 				if a.Bool("at-sign-in") {
 					return encryptAtSignIn(ctx, sys, a, u, st)
 				}
-				if len(a.String("password")) < system.MinKeyPassword {
-					return nil, core.Usage(fmt.Sprintf("Give %s a longer password first: %s user set-password %s", name, core.CLIName, name),
-						"A home folder can only be encrypted with a password of at least %d characters.", system.MinKeyPassword)
-				}
 				if err := readyToMove(sys, u, "encrypted",
 					fmt.Sprintf("Or encrypt it when they next sign in: %s encryption on %s --at-sign-in", core.CLIName, name)); err != nil {
 					return nil, err
 				}
+				rk, pub, err := newRecoveryKey(ctx)
+				if err != nil {
+					return nil, err
+				}
 				intents := deleteHomeSnapshots(st)
-				intents = append(intents, core.Intent{Kind: KindHomeEncryption, Target: name, To: effect.Is("on"), Secret: a.String("password")})
-				note := fmt.Sprintf("It unlocks when %s signs in with their password, and locks when they sign out. "+
-					"If the password is forgotten, the files can't be recovered.", name)
+				intents = append(intents, core.Intent{Kind: KindHomeEncryption, Target: name, To: effect.Is("on"),
+					Secret: secrets{Password: a.String("password"), RecoveryPublic: pub}.encode()})
+				note := fmt.Sprintf("It unlocks when %s signs in with their password, and locks when they sign out.", name)
+				if rk != "" {
+					note += "\n" + recoveryNote(ctx, name, rk)
+				}
 				if st.Dataset == "" {
 					// It was a folder in the home folders' file
 					// system, whose snapshots hold copies of it.
@@ -344,6 +486,7 @@ func encryptionCommands(sys system.System) []*core.Command {
 					Destructive: len(st.Snapshots) > 0,
 					Done:        "Encrypted " + name + "'s home folder",
 					Note:        note,
+					Data:        recoveryData(rk),
 				}, nil
 			},
 		},
@@ -399,7 +542,7 @@ func encryptionCommands(sys system.System) []*core.Command {
 				Summary: "Unlock an encrypted home folder with its owner's password",
 				Args: []registry.Arg{
 					userArg(),
-					passwordArg("the password the home folder is encrypted with"),
+					passwordArg("the password the person signs in with, which the home folder opens with"),
 				},
 				Tier: registry.TierOwn, Changes: true,
 			},
@@ -451,7 +594,7 @@ func encryptionCommands(sys system.System) []*core.Command {
 			},
 		},
 		{
-			// ut-sign-in runs this as someone signs in at the computer,
+			// ut-home runs this as someone signs in at the computer,
 			// when their home folder is to be encrypted then.  Its
 			// messages are for them.
 			Spec: registry.Spec{
@@ -486,9 +629,9 @@ func encryptionCommands(sys system.System) []*core.Command {
 				} else if !exists {
 					return nil, core.Usage(cancel, "Your home folder wasn't encrypted, because there's nothing at %s.", u.Home)
 				}
-				if len(a.String("password")) < system.MinKeyPassword {
-					return nil, core.Usage("Choose a longer one with passwd. "+next,
-						"Your home folder wasn't encrypted, because your password is shorter than the %d characters it needs.", system.MinKeyPassword)
+				if a.String("password") == "" {
+					return nil, core.Usage("Choose one with passwd. "+next,
+						"Your home folder wasn't encrypted, because you have no password to open it with.")
 				}
 				if len(st.Snapshots) > 0 {
 					return nil, core.Usage(fmt.Sprintf("Delete them with '%s snapshot delete'. %s", core.CLIName, next),
@@ -506,9 +649,97 @@ func encryptionCommands(sys system.System) []*core.Command {
 					return nil, core.Usage("Free up some space. "+next,
 						"Your home folder wasn't encrypted, because there isn't room to copy it: it needs about %s, and %s is free.", bytesText(need), bytesText(free))
 				}
+				rk, pub, err := newRecoveryKey(ctx)
+				if err != nil {
+					return nil, err
+				}
 				return &core.Plan{
-					Intents: []core.Intent{{Kind: KindHomeEncryption, Target: name, To: effect.Is("on"), Secret: a.String("password")}},
-					Done:    "Encrypted " + name + "'s home folder at sign-in",
+					Intents: []core.Intent{{Kind: KindHomeEncryption, Target: name, To: effect.Is("on"),
+						Secret: secrets{Password: a.String("password"), RecoveryPublic: pub}.encode()}},
+					Done: "Encrypted " + name + "'s home folder at sign-in",
+					Data: recoveryData(rk),
+				}, nil
+			},
+		},
+		{
+			Spec: registry.Spec{
+				Name:    "encryption recover",
+				Summary: "Set a new password for a person whose encrypted home folder opens with a recovery key, with that key",
+				Args: []registry.Arg{
+					userArg(),
+					{Name: "recovery-key", Kind: registry.Secret, Required: true,
+						Help: "the home folder's recovery key, shown when it was encrypted, such as 7KQ2-M9XD-4HPA-W1TS-QE8C-B2VN"},
+					{Name: "password", Kind: registry.Secret, Required: true, Twice: true,
+						Help: "the new password, which the home folder opens with from now on"},
+				},
+				Tier: registry.TierOwn, Changes: true, NotUndoable: true,
+			},
+			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+				name := a.String("name")
+				st, err := encryptedHome(sys, name)
+				if err != nil {
+					return nil, err
+				}
+				switch {
+				case st.Problem != "":
+					return nil, core.Usage("", "%s's home folder can't be recovered: %s.", name, st.Problem)
+				case !st.RecoveryKey:
+					return nil, noRecoveryKey(name)
+				}
+				// A dry run isn't given the secrets; see cmd/ut.
+				var fe *homekey.FormatError
+				if _, err := homekey.RecoveryPublic(a.String("recovery-key")); errors.As(err, &fe) && !ctx.DryRun {
+					return nil, badRecoveryKey(fe)
+				} else if err != nil && !ctx.DryRun {
+					return nil, err
+				}
+				if err := checkPassword(a.String("password")); err != nil {
+					return nil, err
+				}
+				return &core.Plan{
+					Intents: []core.Intent{{Kind: KindPassword, Target: name, To: newPassword,
+						Secret: secrets{Password: a.String("password"), RecoveryKey: a.String("recovery-key")}.encode()}},
+					Tier: homeTier(ctx, name),
+					Done: "Set a new password for " + name + " with the recovery key",
+					Note: fmt.Sprintf("%s's home folder opens with the new password now. The recovery key still works; "+
+						"as it has been typed in, it's best replaced: %s encryption new-recovery-key %s", name, core.CLIName, name),
+				}, nil
+			},
+		},
+		{
+			Spec: registry.Spec{
+				Name:    "encryption new-recovery-key",
+				Summary: "Make a new recovery key for an encrypted home folder, so the old one stops working",
+				Args: []registry.Arg{
+					userArg(),
+					passwordArg("the password the person signs in with, which the home folder opens with"),
+				},
+				Tier: registry.TierOwn, Changes: true, NotUndoable: true,
+			},
+			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+				name := a.String("name")
+				st, err := encryptedHome(sys, name)
+				if err != nil {
+					return nil, err
+				}
+				if st.Problem != "" {
+					return nil, core.Usage("", "%s's home folder can't have a new recovery key: %s.", name, st.Problem)
+				}
+				rk, pub, err := newRecoveryKey(ctx)
+				if err != nil {
+					return nil, err
+				}
+				note := recoveryNote(ctx, name, rk)
+				if note != "" && st.RecoveryKey {
+					note += " The old one no longer works."
+				}
+				return &core.Plan{
+					Intents: []core.Intent{{Kind: KindHomeRecoveryKey, Target: name, To: effect.Is("set"),
+						Secret: secrets{Password: a.String("password"), RecoveryPublic: pub}.encode()}},
+					Tier: homeTier(ctx, name),
+					Done: "Made a new recovery key for " + name + "'s home folder",
+					Note: note,
+					Data: recoveryData(rk),
 				}, nil
 			},
 		},
@@ -539,13 +770,11 @@ func encryptAtSignIn(ctx *core.Context, sys system.System, a core.Args, u system
 	}
 	var note string
 	if ctx.Actor.User == name {
-		note = fmt.Sprintf("It's encrypted when you next sign in at the computer (not over SSH), with your password, which needs at least %d characters. "+
-			"That sign-in takes longer, while the files are copied. If you forget your password, the files can't be recovered.",
-			system.MinKeyPassword)
+		note = "It's encrypted when you next sign in at the computer (not over SSH), to open with your password. " +
+			"That sign-in takes longer, while the files are copied, and shows you a recovery key to write down: it opens your home folder if you forget your password."
 	} else {
-		note = fmt.Sprintf("It's encrypted when %s next signs in at the computer (not over SSH), with their password, which needs at least %d characters. "+
-			"That sign-in takes longer, while the files are copied. If the password is forgotten, the files can't be recovered.",
-			name, system.MinKeyPassword)
+		note = fmt.Sprintf("It's encrypted when %s next signs in at the computer (not over SSH), to open with their password. "+
+			"That sign-in takes longer, while the files are copied, and shows them a recovery key to write down: it opens the home folder if the password is forgotten.", name)
 	}
 	note += fmt.Sprintf("\nTo stop waiting to encrypt it: %s encryption off %s", core.CLIName, name)
 	return &core.Plan{
@@ -686,6 +915,9 @@ func describeEncryption(s encryptionStatus) string {
 				state = "encrypted, unlocked"
 			case h.Encrypted:
 				state = "encrypted, locked"
+			}
+			if h.Encrypted && !h.RecoveryKey {
+				state += "; no recovery key"
 			}
 			lines = append(lines, fmt.Sprintf("  %-16s %s", h.User, state))
 			if h.Problem != "" {

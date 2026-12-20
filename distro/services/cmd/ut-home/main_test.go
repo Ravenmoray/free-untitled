@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/commands"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/journal"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/system"
@@ -21,7 +26,7 @@ var (
 )
 
 // engineCaller sends requests to an engine as root, as utd does for
-// pam_exec, and keeps the commands it was sent.
+// ut-home, and keeps the commands it was sent.
 type engineCaller struct {
 	e    *core.Engine
 	sent []protocol.Request
@@ -49,9 +54,14 @@ func setup(t *testing.T) (*system.Fake, *core.Engine, *engineCaller) {
 }
 
 func run(c *engineCaller, password string) (string, string) {
+	out, log, _ := runShown(c, password)
+	return out, log
+}
+
+func runShown(c *engineCaller, password string) (string, string, bool) {
 	var out, log strings.Builder
-	signIn(c, "ada", password, &out, func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) })
-	return out.String(), log.String()
+	shown := signIn(c, "ada", password, &out, func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) })
+	return out.String(), log.String(), shown
 }
 
 func ask(t *testing.T, e *core.Engine) {
@@ -75,7 +85,7 @@ func TestNothingWaiting(t *testing.T) {
 			t.Fatalf("sent %s", req.Command)
 		}
 	}
-	if sys.HomeKey("ada") != "" {
+	if st, _ := sys.HomeState(mustUser(t, sys, "ada")); st.Encrypted {
 		t.Fatal("encrypted without being asked")
 	}
 }
@@ -83,17 +93,22 @@ func TestNothingWaiting(t *testing.T) {
 func TestEncrypts(t *testing.T) {
 	sys, e, c := setup(t)
 	ask(t, e)
-	out, log := run(c, adaPW)
-	for _, want := range []string{"Encrypting your home folder", "Your home folder is encrypted", "can't be recovered"} {
+	out, log, shown := runShown(c, adaPW)
+	for _, want := range []string{"Encrypting your home folder", "Your home folder is encrypted", "Your recovery key: ",
+		"If you forget your password, it opens your home folder", "It isn't shown again"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(log, "encrypted ada's home folder") || strings.Contains(log, adaPW) {
+	rk := regexp.MustCompile(`Your recovery key: (\S+)`).FindStringSubmatch(out)
+	if !shown || rk == nil || !sys.HomeRecoversWith("ada", rk[1]) {
+		t.Fatalf("no working recovery key was shown (shown %v):\n%s", shown, out)
+	}
+	if !strings.Contains(log, "encrypted ada's home folder") || strings.Contains(log, adaPW) || strings.Contains(log, rk[1]) {
 		t.Errorf("log: %q", log)
 	}
-	if sys.HomeKey("ada") != adaPW {
-		t.Fatal("not encrypted with ada's password")
+	if !sys.HomeOpensWith("ada", adaPW) {
+		t.Fatal("it doesn't open with ada's password")
 	}
 
 	// Next time there's nothing to do.
@@ -160,4 +175,76 @@ func mustUser(t *testing.T, sys *system.Fake, name string) system.User {
 	}
 	t.Fatalf("no account %s", name)
 	return system.User{}
+}
+
+// writeKeyFile makes ada's key file in a new folder.
+func writeKeyFile(t *testing.T, user, password string) (dir string, key []byte, recoveryKey string) {
+	t.Helper()
+	dir = t.TempDir()
+	key, _ = homekey.NewKey()
+	recoveryKey, pub, _ := homekey.NewRecoveryKey()
+	f, err := homekey.New(user, key, password, 1000, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := homekey.Write(filepath.Join(dir, "ada"), f); err != nil {
+		t.Fatal(err)
+	}
+	return dir, key, recoveryKey
+}
+
+func TestOpensTheKey(t *testing.T) {
+	dir, key, _ := writeKeyFile(t, "ada", adaPW)
+	var log strings.Builder
+	logf := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+
+	var out bytes.Buffer
+	if r := openKey(dir, "ada", adaPW, &out, logf); r != exitOK || out.String() != homekey.Passphrase(key)+"\n" {
+		t.Fatalf("exit %d, printed %q", r, out.String())
+	}
+	out.Reset()
+	if r := openKey(dir, "ada", "not it", &out, logf); r != exitWrong || out.Len() != 0 {
+		t.Fatalf("wrong password: exit %d, printed %q", r, out.String())
+	}
+	for _, name := range []string{"grace", "", "..", "../ada"} {
+		if r := openKey(dir, name, adaPW, &out, logf); r != exitFailed || out.Len() != 0 {
+			t.Errorf("%q: exit %d, printed %q", name, r, out.String())
+		}
+	}
+	// A key file passed off as another account's doesn't open.
+	other, _, _ := writeKeyFile(t, "grace", adaPW)
+	if r := openKey(other, "ada", adaPW, &out, logf); r != exitFailed || !strings.Contains(log.String(), "is grace's key file") {
+		t.Fatalf("grace's key file as ada's: exit %d, log %q", r, log.String())
+	}
+	if strings.Contains(log.String(), adaPW) {
+		t.Fatal("the password is in the log")
+	}
+}
+
+func TestRekeys(t *testing.T) {
+	dir, key, rk := writeKeyFile(t, "ada", adaPW)
+	logf := func(string, ...any) {}
+	before, _ := os.ReadFile(filepath.Join(dir, "ada"))
+	if r := rekey(dir, "ada", "not it", "new password", logf); r != exitWrong {
+		t.Fatalf("wrong current password: exit %d", r)
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, "ada")); !bytes.Equal(before, after) {
+		t.Fatal("a refused rekey changed the key file")
+	}
+	if r := rekey(dir, "ada", adaPW, "new password", logf); r != exitOK {
+		t.Fatalf("exit %d", r)
+	}
+	f, err := homekey.Read(filepath.Join(dir, "ada"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, err := f.Unlock("new password"); err != nil || !bytes.Equal(k, key) {
+		t.Fatalf("the new password: %v", err)
+	}
+	if _, err := f.Unlock(adaPW); err == nil {
+		t.Fatal("the old password still opens it")
+	}
+	if k, err := f.Recover(rk); err != nil || !bytes.Equal(k, key) {
+		t.Fatalf("the recovery key: %v", err)
+	}
 }

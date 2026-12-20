@@ -83,10 +83,12 @@ type Users interface {
 	// the salted hash: it identifies a password without revealing it.
 	Password(name string) (string, error)
 	// SetPassword sets a new password.  If the account's home folder is
-	// encrypted with its password, the key changes with it, so the home
-	// folder must be unlocked; if that fails, the password stays as it
-	// was.
-	SetPassword(name, password string) error
+	// encrypted, its key is locked with the new password too, which needs
+	// current, the password it opens with now, or gives
+	// ErrCurrentPasswordNeeded; a wrong one gives a WrongPasswordError.
+	// If either fails, both stay as they were.  current isn't used
+	// otherwise.
+	SetPassword(name, password, current string) error
 	// LockPassword stops an account signing in with a password, and
 	// sets the old password hash aside, so RestorePassword can put it
 	// back.

@@ -8,9 +8,13 @@ import (
 
 // Home folder encryption.  An encrypted home folder is a ZFS file system
 // of its own, named after its owner under the file system that holds home
-// folders (zroot/home/ada for /home/ada), and encrypted with its owner's
-// password.  pam_zfs_key unlocks it when they sign in with the password
-// and locks it when they sign out; see /etc/pam.d/system.
+// folders (zroot/home/ada for /home/ada), and encrypted with a random key
+// of its own.  That key is kept in the account's key file, beside the
+// home folders (/home/.keys/ada), locked with its owner's password and
+// with a recovery key that is shown to them once; see homekey.  When they
+// sign in with the password, pam_ut_home opens the key and pam_zfs_key
+// unlocks the home folder with it, and locks it when they sign out; see
+// /etc/pam.d/system.
 
 // Homes is the part of System that encrypts people's home folders.
 type Homes interface {
@@ -23,18 +27,33 @@ type Homes interface {
 	// running.
 	SignedIn(u User) (bool, error)
 	// EncryptHome copies a home folder into a new file system encrypted
-	// with the person's password, puts it in the old one's place,
-	// deletes the unencrypted copy and locks the new one.  The person
-	// must not be signed in, and a home folder that is a file system
-	// must have no snapshots.  A password that isn't the person's gives
-	// a WrongPasswordError.
-	EncryptHome(u User, password string) error
+	// with a new key, puts it in the old one's place, deletes the
+	// unencrypted copy and locks the new one.  The key file keeps the
+	// key locked with the person's password and sealed to the recovery
+	// key whose public half is recoveryPublic.  The person must not be
+	// signed in, and a home folder that is a file system must have no
+	// snapshots.  A password that isn't the person's gives a
+	// WrongPasswordError.
+	EncryptHome(u User, password string, recoveryPublic []byte) error
 	// DecryptHome copies an unlocked, encrypted home folder into a new
 	// file system that isn't encrypted, puts it in the encrypted one's
-	// place and deletes that.  The same conditions apply.
+	// place and deletes that, and the key file.  The same conditions
+	// apply.
 	DecryptHome(u User) error
-	// UnlockHome loads an encrypted home folder's key and mounts it.
+	// UnlockHome opens an encrypted home folder's key with its owner's
+	// password, loads it and mounts the home folder.
 	UnlockHome(u User, password string) error
+	// RecoverHome opens an encrypted home folder's key with its recovery
+	// key and locks it with a new password, which becomes the account's
+	// password too.  The recovery key keeps working.  A recovery key
+	// that isn't the home folder's gives homekey.ErrWrongRecoveryKey,
+	// and one mistyped a *homekey.FormatError.
+	RecoverHome(u User, recoveryKey, password string) error
+	// NewRecoveryKey seals an encrypted home folder's key to a new
+	// recovery key, whose public half is recoveryPublic, given the
+	// password the key opens with.  The old recovery key stops opening
+	// it.
+	NewRecoveryKey(u User, password string, recoveryPublic []byte) error
 	// LockHome unmounts an encrypted home folder and unloads its key.
 	LockHome(u User) error
 	// SetEncryptAtSignIn asks for a home folder to be encrypted when
@@ -62,6 +81,9 @@ type HomeState struct {
 	Unlocked bool `json:"unlocked"`
 	// Snapshots are the file system's own snapshots.
 	Snapshots []string `json:"snapshots"`
+	// RecoveryKey is true when an encrypted home folder's key also opens
+	// with a recovery key.
+	RecoveryKey bool `json:"has_recovery_key"`
 	// EncryptAtSignIn is true when a home folder that isn't encrypted
 	// is to be encrypted when its owner next signs in.
 	EncryptAtSignIn bool `json:"encrypt_at_sign_in,omitempty"`
@@ -70,13 +92,14 @@ type HomeState struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// MinKeyPassword is the length of the shortest password ZFS takes as a
-// key.
-const MinKeyPassword = 8
-
 // ErrHomeLocked is returned when a locked home folder has to be unlocked
 // first.
 var ErrHomeLocked = errors.New("the home folder is locked")
+
+// ErrCurrentPasswordNeeded is returned when an account's password is
+// changed without the current one, and its home folder is encrypted: its
+// key opens with the current password, and is locked with the new one.
+var ErrCurrentPasswordNeeded = errors.New("the home folder's key opens with the current password, which is needed too")
 
 // WrongPasswordError is returned when a password isn't the account's,
 // or doesn't open its home folder.

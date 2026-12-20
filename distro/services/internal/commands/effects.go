@@ -40,6 +40,7 @@ func Effects(sys system.System) effect.Set {
 		KindHomeEncryption:      homeEncryptionHandler{sys},
 		KindHomeLock:            homeLockHandler{sys},
 		KindHomeEncryptAtSignIn: homeRequestHandler{sys},
+		KindHomeRecoveryKey:     homeRecoveryKeyHandler{sys},
 	}
 }
 

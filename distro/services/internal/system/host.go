@@ -41,6 +41,10 @@ type Host struct {
 	// to be encrypted at its next sign-in, named after the account and
 	// holding its user ID.
 	HomeRequests string
+	// HomeKeys holds the key file of each encrypted home folder, named
+	// after its account.  It's beside the home folders, on their file
+	// system, so it goes with them and not with a version of the system.
+	HomeKeys string
 }
 
 // NewHost returns the running system.
@@ -59,6 +63,7 @@ func NewHost() *Host {
 		WifiState:      "/var/db/utd/wifi",
 		RCDirs:         []string{"/etc/rc.d", "/usr/local/etc/rc.d"},
 		HomeRequests:   "/var/db/utd/encrypt-at-sign-in",
+		HomeKeys:       "/home/.keys",
 	}
 }
 

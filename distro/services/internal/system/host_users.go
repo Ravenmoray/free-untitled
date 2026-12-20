@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 )
 
 // Accounts are changed with pw(8), so the system's own rules (pw.conf,
@@ -402,7 +404,7 @@ func CheckPassword(pw string) error {
 	return nil
 }
 
-func (h *Host) SetPassword(name, password string) error {
+func (h *Host) SetPassword(name, password, current string) error {
 	if err := CheckPassword(password); err != nil {
 		return err
 	}
@@ -416,37 +418,23 @@ func (h *Host) SetPassword(name, password string) error {
 			return err
 		}
 	}
-	var oldHash string
 	if home.Encrypted {
-		// The home folder opens with the password, so its key changes
-		// with it, and that needs the key loaded.
-		switch {
-		case !home.Unlocked:
-			return fmt.Errorf("%s's home folder is encrypted with the current password and is locked: %w", name, ErrHomeLocked)
-		case len(password) < MinKeyPassword:
-			return fmt.Errorf("%s's home folder is encrypted with the password, so it needs at least %d characters", name, MinKeyPassword)
+		// Its key opens with the password, so it's locked with the
+		// new one too.
+		if current == "" {
+			return ErrCurrentPasswordNeeded
 		}
-		if oldHash, _, err = h.passwordHash(name); err != nil {
-			return err
-		}
+		return h.relockHome(u, func(f *homekey.File) ([]byte, error) {
+			key, err := f.Unlock(current)
+			if errors.Is(err, homekey.ErrWrongPassword) {
+				return nil, &WrongPasswordError{Name: name}
+			}
+			return key, err
+		}, password)
 	}
 	// -h 0: read the new password from standard input and hash it in
 	// the format login.conf asks for.
-	if err := runIn(password+"\n", "pw", "usermod", "-n", name, "-h", "0"); err != nil {
-		return err
-	}
-	if !home.Encrypted {
-		return nil
-	}
-	err = runIn(password+"\n", "zfs", "change-key", "-o", "keyformat=passphrase", "-o", "keylocation=prompt", home.Dataset)
-	if err == nil {
-		return nil
-	}
-	// Put the old password back, so the password and the key stay one.
-	if rerr := runIn(oldHash+"\n", "pw", "usermod", "-n", name, "-H", "0"); rerr != nil {
-		return fmt.Errorf("couldn't change the home folder's key (%v), and putting the old password back failed too: %w", err, rerr)
-	}
-	return fmt.Errorf("couldn't change the home folder's key, so the password wasn't changed: %w", err)
+	return runIn(password+"\n", "pw", "usermod", "-n", name, "-h", "0")
 }
 
 func (h *Host) passwordFile(fingerprint string) string {
@@ -562,6 +550,10 @@ func (h *Host) RemoveHome(path string) error {
 			return err
 		}
 		os.Remove(path) // the empty mount point, if it's left
+		// Its key file opens nothing now.
+		if err := h.removeKeyFile(filepath.Base(path)); err != nil {
+			return err
+		}
 		return os.RemoveAll(h.setAsideDir(filepath.Base(path), uid))
 	}
 	st, err := os.Lstat(path)

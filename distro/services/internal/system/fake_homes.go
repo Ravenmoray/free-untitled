@@ -1,18 +1,40 @@
 package system
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 )
 
-// fakeHome is a home folder that is a file system of its own.
+// fakeHome is a home folder that is a file system of its own.  An
+// encrypted one has a real key file, locked with few rounds so tests are
+// quick.
 type fakeHome struct {
 	encrypted bool
-	key       string // the password it's encrypted with
+	key       []byte
+	keyFile   *homekey.File
 	unlocked  bool
+}
+
+const fakeKeyIterations = 1000
+
+// openKey opens an encrypted home folder's key with a password; f.mu is
+// held.
+func (f *Fake) openKey(name, password string) (*fakeHome, []byte, error) {
+	fh := f.fsHomes[name]
+	if fh == nil || !fh.encrypted {
+		return nil, nil, errors.New("the home folder isn't encrypted")
+	}
+	key, err := fh.keyFile.Unlock(password)
+	if errors.Is(err, homekey.ErrWrongPassword) {
+		return nil, nil, &WrongPasswordError{Name: name}
+	}
+	return fh, key, err
 }
 
 func (f *Fake) HomeState(u User) (HomeState, error) {
@@ -32,6 +54,7 @@ func (f *Fake) HomeState(u User) (HomeState, error) {
 		st.Dataset = st.Parent + "/" + u.Name
 		st.Encrypted = fh.encrypted
 		st.Unlocked = fh.encrypted && fh.unlocked
+		st.RecoveryKey = fh.encrypted && fh.keyFile.Recovery != nil
 		st.Snapshots = f.homeSnapshots(u.Name)
 		st.EncryptAtSignIn = st.EncryptAtSignIn && !fh.encrypted
 	}
@@ -95,7 +118,7 @@ func (f *Fake) readyToMove(u User) error {
 	return nil
 }
 
-func (f *Fake) EncryptHome(u User, password string) error {
+func (f *Fake) EncryptHome(u User, password string, recoveryPublic []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if fh := f.fsHomes[u.Name]; fh != nil && fh.encrypted {
@@ -104,8 +127,8 @@ func (f *Fake) EncryptHome(u User, password string) error {
 	if err := f.readyToMove(u); err != nil {
 		return err
 	}
-	if len(password) < MinKeyPassword {
-		return fmt.Errorf("the password is shorter than %d characters, the least ZFS takes", MinKeyPassword)
+	if password == "" {
+		return fmt.Errorf("%s has no password to lock the home folder's key with", u.Name)
 	}
 	if !f.passwordIs(u.Name, password) {
 		return &WrongPasswordError{Name: u.Name}
@@ -113,7 +136,15 @@ func (f *Fake) EncryptHome(u User, password string) error {
 	if err := f.fail("encrypt", u.Name); err != nil {
 		return err
 	}
-	f.fsHomes[u.Name] = &fakeHome{encrypted: true, key: password}
+	key, err := homekey.NewKey()
+	if err != nil {
+		return err
+	}
+	kf, err := homekey.New(u.Name, key, password, fakeKeyIterations, recoveryPublic)
+	if err != nil {
+		return err
+	}
+	f.fsHomes[u.Name] = &fakeHome{encrypted: true, key: key, keyFile: kf}
 	delete(f.requests, u.Name)
 	return nil
 }
@@ -142,17 +173,55 @@ func (f *Fake) DecryptHome(u User) error {
 func (f *Fake) UnlockHome(u User, password string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	fh := f.fsHomes[u.Name]
-	switch {
-	case fh == nil || !fh.encrypted:
-		return errors.New("the home folder isn't encrypted")
-	case fh.unlocked:
+	if fh := f.fsHomes[u.Name]; fh != nil && fh.encrypted && fh.unlocked {
 		return nil
-	case fh.key != password:
-		return &WrongPasswordError{Name: u.Name}
+	}
+	fh, key, err := f.openKey(u.Name, password)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(key, fh.key) {
+		return errors.New("the key file doesn't hold the home folder's key")
 	}
 	fh.unlocked = true
 	return nil
+}
+
+func (f *Fake) RecoverHome(u User, recoveryKey, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := CheckPassword(password); err != nil {
+		return err
+	}
+	fh := f.fsHomes[u.Name]
+	if fh == nil || !fh.encrypted {
+		return errors.New("the home folder isn't encrypted")
+	}
+	key, err := fh.keyFile.Recover(recoveryKey)
+	if err != nil {
+		return err
+	}
+	if err := f.fail("recover", u.Name); err != nil {
+		return err
+	}
+	if err := fh.keyFile.SetPassword(key, password, fakeKeyIterations); err != nil {
+		return err
+	}
+	f.acct.hashes[u.Name] = f.acct.hash(password)
+	return nil
+}
+
+func (f *Fake) NewRecoveryKey(u User, password string, recoveryPublic []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fh, key, err := f.openKey(u.Name, password)
+	if err != nil {
+		return err
+	}
+	if err := f.fail("recovery-key", u.Name); err != nil {
+		return err
+	}
+	return fh.keyFile.SetRecovery(key, recoveryPublic)
 }
 
 func (f *Fake) LockHome(u User) error {
@@ -195,12 +264,24 @@ func (f *Fake) SetHomeSpace(used, free int64) {
 	f.homeUsed, f.homeFree = used, free
 }
 
-// HomeKey returns the password a home folder is encrypted with.
-func (f *Fake) HomeKey(name string) string {
+// HomeOpensWith reports whether a home folder is encrypted and its key
+// opens with a password.
+func (f *Fake) HomeOpensWith(name, password string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if fh := f.fsHomes[name]; fh != nil {
-		return fh.key
+	fh, key, err := f.openKey(name, password)
+	return err == nil && bytes.Equal(key, fh.key)
+}
+
+// HomeRecoversWith reports whether a home folder is encrypted and its
+// key opens with a recovery key.
+func (f *Fake) HomeRecoversWith(name, recoveryKey string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fh := f.fsHomes[name]
+	if fh == nil || !fh.encrypted {
+		return false
 	}
-	return ""
+	key, err := fh.keyFile.Recover(recoveryKey)
+	return err == nil && bytes.Equal(key, fh.key)
 }

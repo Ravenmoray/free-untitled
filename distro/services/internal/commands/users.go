@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -185,8 +186,29 @@ func (h passwordHandler) Apply(name string, to effect.State) error {
 	return fmt.Errorf("can't set %s's password without the password itself", name)
 }
 
+// ApplySecret sets a new password, which an encrypted home folder's key
+// is locked with too: it's opened with the current password, or with the
+// recovery key, which recovers the home folder.
 func (h passwordHandler) ApplySecret(name string, to effect.State, secret string) error {
-	return h.sys.SetPassword(name, secret)
+	s, err := decodeSecrets(secret)
+	if err != nil {
+		return err
+	}
+	if s.RecoveryKey != "" {
+		u, ok, err := findUser(h.sys, name)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("there is no account %s", name)
+		}
+		return recoveryRefused(h.sys.RecoverHome(u, s.RecoveryKey, s.Password), name)
+	}
+	err = h.sys.SetPassword(name, s.Password, s.Current)
+	if errors.Is(err, system.ErrCurrentPasswordNeeded) {
+		return currentPasswordNeeded(name)
+	}
+	return wrongPassword(err, fmt.Sprintf("The current password is the one %s signs in with now. If it's forgotten: %s encryption recover %s", name, core.CLIName, name))
 }
 
 func (passwordHandler) Describe(name string, from, to effect.State) string {
@@ -340,22 +362,24 @@ func keepAdmins(sys system.System) core.Guard {
 	}
 }
 
-// passwordOpensHome checks a new password for an account whose home
-// folder may be encrypted with its password, and returns a note to show.
-func passwordOpensHome(sys system.System, u system.User, password string) (string, error) {
+// passwordOpensHome checks that a new password can be set for an account
+// whose home folder may be encrypted: its key opens with the current
+// password, which is needed too.  It returns a note to show.
+func passwordOpensHome(sys system.System, u system.User, current string) (string, error) {
 	st, err := sys.HomeState(u)
 	if err != nil || !st.Encrypted {
 		return "", err
 	}
-	switch {
-	case !st.Unlocked:
-		return "", core.Usage(fmt.Sprintf("Unlock it first with the current password: %s encryption unlock %s", core.CLIName, u.Name),
-			"%s's home folder is encrypted with their current password and is locked, so the new password couldn't open it.", u.Name)
-	case len(password) < system.MinKeyPassword:
-		return "", core.Usage("",
-			"%s's home folder is encrypted with their password, so it needs at least %d characters.", u.Name, system.MinKeyPassword)
+	if current == "" {
+		return "", currentPasswordNeeded(u.Name)
 	}
-	return fmt.Sprintf("%s's home folder is encrypted with the password, so it opens with the new one now.", u.Name), nil
+	return fmt.Sprintf("%s's home folder opens with the new password now.", u.Name), nil
+}
+
+func currentPasswordNeeded(name string) error {
+	return core.Usage(fmt.Sprintf("Give the current password too: %s user set-password %s --current-password\nIf it's forgotten, use the recovery key instead: %s encryption recover %s",
+		core.CLIName, name, core.CLIName, name),
+		"%s's home folder is encrypted, and opens with the current password, so that's needed too.", name)
 }
 
 func checkFullName(s string) error {
@@ -384,9 +408,11 @@ type userInfo struct {
 	Password string   `json:"password,omitempty"` // set, locked or none
 	Groups   []string `json:"groups,omitempty"`
 	// HomeEncrypted and HomeUnlocked say whether the home folder is
-	// encrypted with the password, and whether it's unlocked now.
-	HomeEncrypted bool `json:"home_encrypted"`
-	HomeUnlocked  bool `json:"home_unlocked,omitempty"`
+	// encrypted, to open with the password, and whether it's unlocked
+	// now; HomeRecoveryKey whether it also opens with a recovery key.
+	HomeEncrypted   bool `json:"home_encrypted"`
+	HomeUnlocked    bool `json:"home_unlocked,omitempty"`
+	HomeRecoveryKey bool `json:"home_has_recovery_key,omitempty"`
 	// HomeEncryptAtSignIn says it's to be encrypted at the next sign-in.
 	HomeEncryptAtSignIn bool `json:"home_encrypt_at_sign_in,omitempty"`
 }
@@ -482,14 +508,19 @@ func userCommands(sys system.System) []*core.Command {
 						return nil, err
 					}
 					info.HomeEncrypted, info.HomeUnlocked = st.Encrypted, st.Unlocked
+					info.HomeRecoveryKey = st.Encrypted && st.RecoveryKey
 					info.HomeEncryptAtSignIn = st.EncryptAtSignIn
+					noKey := ""
+					if st.Encrypted && !st.RecoveryKey {
+						noKey = ", no recovery key"
+					}
 					switch {
 					case st.EncryptAtSignIn:
 						home += " (encrypts at the next sign-in)"
 					case st.Encrypted && st.Unlocked:
-						home += " (encrypted, unlocked)"
+						home += " (encrypted, unlocked" + noKey + ")"
 					case st.Encrypted:
-						home += " (encrypted, locked)"
+						home += " (encrypted, locked" + noKey + ")"
 					}
 				}
 				yes := map[bool]string{true: "yes", false: "no"}
@@ -510,7 +541,7 @@ func userCommands(sys system.System) []*core.Command {
 					userArg(),
 					{Name: "full-name", Kind: registry.String, Help: "the person's name, such as \"Ada Lovelace\""},
 					{Name: "admin", Kind: registry.Bool, Help: "make the account an administrator"},
-					{Name: "password", Kind: registry.Secret,
+					{Name: "password", Kind: registry.Secret, Twice: true,
 						Help: "set a password now; without one the account can't sign in"},
 				},
 				Tier: registry.TierSecurity, Changes: true,
@@ -586,14 +617,14 @@ func userCommands(sys system.System) []*core.Command {
 					if err != nil {
 						return nil, err
 					}
-					if st.Encrypted && !st.Unlocked {
-						return nil, core.Usage(fmt.Sprintf("Add the account without a password, unlock the home folder with the password it had (%s encryption unlock %s), then set a new one.", core.CLIName, name),
-							"The home folder at %s is encrypted with the password the account had before, and is locked.", home)
+					if st.Encrypted {
+						return nil, core.Usage(fmt.Sprintf("Add the account without a password, then set one, giving the password it had: %s user set-password %s --current-password", core.CLIName, name),
+							"The home folder at %s is encrypted, and opens with the password the account had before.", home)
 					}
 				}
 				if hasPW {
 					// Secrets go last; see core.Engine.commit.
-					intents = append(intents, core.Intent{Kind: KindPassword, Target: name, To: newPassword, Secret: pw})
+					intents = append(intents, core.Intent{Kind: KindPassword, Target: name, To: newPassword, Secret: secrets{Password: pw}.encode()})
 				} else {
 					note = fmt.Sprintf("It can't sign in until it has a password: %s user set-password %s", core.CLIName, name)
 				}
@@ -661,8 +692,10 @@ func userCommands(sys system.System) []*core.Command {
 				Summary: "Set a new password for an account",
 				Args: []registry.Arg{
 					userArg(),
-					{Name: "password", Kind: registry.Secret, Required: true,
+					{Name: "password", Kind: registry.Secret, Required: true, Twice: true,
 						Help: "the new password"},
+					{Name: "current-password", Kind: registry.Secret,
+						Help: "the current password, which an encrypted home folder opens with until then"},
 				},
 				Tier: registry.TierSecurity, Changes: true, NotUndoable: true,
 			},
@@ -675,14 +708,15 @@ func userCommands(sys system.System) []*core.Command {
 				if err := checkPassword(a.String("password")); err != nil {
 					return nil, err
 				}
-				note, err := passwordOpensHome(sys, u, a.String("password"))
+				note, err := passwordOpensHome(sys, u, a.String("current-password"))
 				if err != nil {
 					return nil, err
 				}
 				return &core.Plan{
-					Intents: []core.Intent{{Kind: KindPassword, Target: name, To: newPassword, Secret: a.String("password")}},
-					Done:    "Set a new password for " + name,
-					Note:    note,
+					Intents: []core.Intent{{Kind: KindPassword, Target: name, To: newPassword,
+						Secret: secrets{Password: a.String("password"), Current: a.String("current-password")}.encode()}},
+					Done: "Set a new password for " + name,
+					Note: note,
 				}, nil
 			},
 		},

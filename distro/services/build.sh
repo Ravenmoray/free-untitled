@@ -4,7 +4,7 @@
 #
 # Usage: distro/services/build.sh [-a amd64|arm64] OUTDIR
 #
-# Writes OUTDIR/ut, OUTDIR/utd and OUTDIR/ut-sign-in.  Needs Go 1.24 or
+# Writes OUTDIR/ut, OUTDIR/utd and OUTDIR/ut-home.  Needs Go 1.24 or
 # newer on any host.
 
 set -eu
@@ -28,8 +28,8 @@ amd64|arm64) ;;
 esac
 
 cd "$DIR"
-for cmd in ut utd ut-sign-in; do
+for cmd in ut utd ut-home; do
 	CGO_ENABLED=0 GOOS=freebsd GOARCH=$ARCH \
 	    go build -trimpath -ldflags=-s -o "$OUT/$cmd" "./cmd/$cmd"
 done
-echo "services/build.sh: built ut, utd and ut-sign-in in $OUT for freebsd/$ARCH"
+echo "services/build.sh: built ut, utd and ut-home in $OUT for freebsd/$ARCH"

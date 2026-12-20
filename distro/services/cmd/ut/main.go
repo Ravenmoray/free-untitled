@@ -106,7 +106,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		if who := args["name"]; who != "" {
 			label += " for " + who
 		}
-		v, err := readSecret(label, stderr)
+		v, err := readSecret(label, a.Twice, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", name, err)
 			return exitUsage
@@ -146,9 +146,9 @@ func run(argv []string, stdout, stderr io.Writer) int {
 }
 
 // readSecret asks for a secret such as a password.  On a terminal it is
-// typed twice without being shown; otherwise it is the first line of
-// standard input, so scripts can pipe it in.
-var readSecret = func(label string, prompt io.Writer) (string, error) {
+// typed without being shown, twice if it's a new one; otherwise it is the
+// first line of standard input, so scripts can pipe it in.
+var readSecret = func(label string, twice bool, prompt io.Writer) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		line, err := readLine(os.Stdin)
@@ -162,6 +162,9 @@ var readSecret = func(label string, prompt io.Writer) (string, error) {
 		b, err := term.ReadPassword(fd)
 		fmt.Fprintln(prompt)
 		return string(b), err
+	}
+	if !twice {
+		return ask(strings.ToUpper(label[:1]) + label[1:] + ": ")
 	}
 	first, err := ask("New " + label + ": ")
 	if err != nil {

@@ -11,12 +11,18 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 )
 
 // ownerProperty records a home folder's owner on its file system as
 // "uid:gid", so the owner is known while it's locked and its files can't
 // be read.
 const ownerProperty = "ut:owner"
+
+// keyIterations is how many rounds lock a home folder's key with a
+// password; tests use fewer.
+var keyIterations = homekey.DefaultIterations
 
 // homesDataset returns the ZFS file system mounted at HomeRoot and that
 // folder's real path, or why home folders there can't be file systems of
@@ -181,6 +187,8 @@ func (h *Host) HomeState(u User) (HomeState, error) {
 		st.Problem = "it's encrypted in a way that doesn't open with a password"
 	case p["mountpoint"] != want:
 		st.Problem = fmt.Sprintf("its file system, %s, is mounted at %s instead", ds, p["mountpoint"])
+	case st.Encrypted:
+		st.RecoveryKey, st.Problem = h.keyFileState(u, st.Unlocked)
 	}
 	out, err := run("zfs", "list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", ds)
 	if err != nil {
@@ -192,6 +200,46 @@ func (h *Host) HomeState(u User) (HomeState, error) {
 		}
 	}
 	return st, nil
+}
+
+// keyFile is where an account's home folder key file is kept.
+func (h *Host) keyFile(name string) (string, error) {
+	if h.HomeKeys == "" || name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return "", fmt.Errorf("can't keep a key file for the account %q", name)
+	}
+	return filepath.Join(h.HomeKeys, name), nil
+}
+
+// readKeyFile reads an account's home folder key file.
+func (h *Host) readKeyFile(name string) (*homekey.File, string, error) {
+	path, err := h.keyFile(name)
+	if err != nil {
+		return nil, "", err
+	}
+	f, err := homekey.Read(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, path, fmt.Errorf("the home folder's key file, %s, is missing", path)
+	case err != nil:
+		return nil, path, err
+	case f.User != name:
+		return nil, path, fmt.Errorf("the key file %s is %s's, not %s's", path, f.User, name)
+	}
+	return f, path, nil
+}
+
+// keyFileState says whether an encrypted home folder's key file has a
+// recovery key, and what's wrong with it, if anything.  A home folder
+// that is unlocked can still be decrypted without one.
+func (h *Host) keyFileState(u User, unlocked bool) (recovery bool, problem string) {
+	f, _, err := h.readKeyFile(u.Name)
+	switch {
+	case err == nil:
+		return f.Recovery != nil, ""
+	case unlocked:
+		return false, ""
+	}
+	return false, err.Error() + ", so it can't be unlocked"
 }
 
 func (h *Host) HomeSpace(u User) (used, free int64, err error) {
@@ -281,7 +329,7 @@ func (h *Host) readyToMove(u User, st HomeState) error {
 	return nil
 }
 
-func (h *Host) EncryptHome(u User, password string) error {
+func (h *Host) EncryptHome(u User, password string, recoveryPublic []byte) error {
 	st, err := h.HomeState(u)
 	if err != nil {
 		return err
@@ -292,13 +340,36 @@ func (h *Host) EncryptHome(u User, password string) error {
 	if err := h.readyToMove(u, st); err != nil {
 		return err
 	}
-	if len(password) < MinKeyPassword {
-		return fmt.Errorf("the password is shorter than %d characters, the least ZFS takes", MinKeyPassword)
+	if password == "" {
+		return fmt.Errorf("%s has no password to lock the home folder's key with", u.Name)
 	}
 	if err := h.checkPassword(u.Name, password); err != nil {
 		return err
 	}
-	if err := h.moveHome(u, st, password); err != nil {
+	key, err := homekey.NewKey()
+	if err != nil {
+		return err
+	}
+	f, err := homekey.New(u.Name, key, password, keyIterations, recoveryPublic)
+	if err != nil {
+		return err
+	}
+	// The key file comes first: once the new file system is in place,
+	// nothing else opens it.  One left from before belongs to no file
+	// system, as the home folder isn't encrypted and no move was cut
+	// off.
+	path, err := h.keyFile(u.Name)
+	if err != nil {
+		return err
+	}
+	if err := homekey.Write(path, f); err != nil {
+		return err
+	}
+	moved, err := h.moveHome(u, st, homekey.Passphrase(key))
+	if !moved {
+		os.Remove(path)
+	}
+	if err != nil {
 		return err
 	}
 	// It's done, so stop asking for it.  If that fails the request is
@@ -325,12 +396,28 @@ func (h *Host) DecryptHome(u User) error {
 	if err := h.readyToMove(u, st); err != nil {
 		return err
 	}
-	if err := h.moveHome(u, st, ""); err != nil {
+	moved, err := h.moveHome(u, st, "")
+	if moved {
+		// Nothing it opens is left, but a copy being deleted.
+		h.removeKeyFile(u.Name)
+	}
+	if err != nil {
 		return err
 	}
 	// A request left from before it was encrypted mustn't encrypt it
 	// again.
 	return h.SetEncryptAtSignIn(u, false)
+}
+
+func (h *Host) removeKeyFile(name string) error {
+	path, err := h.keyFile(name)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // requestFile is where a request to encrypt an account's home folder at
@@ -482,11 +569,13 @@ func vacant(path string) bool {
 }
 
 // moveHome copies a home folder into a new file system, encrypted with
-// password if there is one and not encrypted otherwise, and puts it in
+// passphrase if there is one and not encrypted otherwise, and puts it in
 // the home folder's place.  Until then the home folder is untouched, and
-// if putting the new one in place fails, the old one goes back.
-func (h *Host) moveHome(u User, st HomeState, password string) error {
-	encrypt := password != ""
+// if putting the new one in place fails, the old one goes back.  moved
+// says whether the new one is in place, even if deleting the old one
+// then failed.
+func (h *Host) moveHome(u User, st HomeState, passphrase string) (moved bool, err error) {
+	encrypt := passphrase != ""
 	ds := st.Parent + "/" + u.Name
 	suffix, asideSuffix := ".decrypting", ".encrypted"
 	if encrypt {
@@ -496,39 +585,40 @@ func (h *Host) moveHome(u User, st HomeState, password string) error {
 
 	top, err := os.Stat(u.Home)
 	if err != nil {
-		return err
+		return false, err
 	}
 	owner := top.Sys().(*syscall.Stat_t)
 	uid, gid := int(owner.Uid), int(owner.Gid)
 
 	args := []string{"create", "-o", fmt.Sprintf("%s=%d:%d", ownerProperty, uid, gid)}
 	if encrypt {
-		// The key is the password, read from standard input, exactly
-		// as pam_zfs_key derives it when the person signs in.
-		args = append(args, "-o", "encryption=on", "-o", "keyformat=passphrase", "-o", "keylocation=prompt")
+		// The passphrase is read from standard input.  pam_zfs_key
+		// unlocks it with the same one, as pam_ut_home hands it over.
+		// It's a random key, so the fewest rounds ZFS takes are plenty.
+		args = append(args, "-o", "encryption=on", "-o", "keyformat=passphrase", "-o", "keylocation=prompt", "-o", "pbkdf2iters=100000")
 	}
-	if err := runIn(password+"\n", "zfs", append(args, tmp)...); err != nil {
-		return err
+	if err := runIn(passphrase+"\n", "zfs", append(args, tmp)...); err != nil {
+		return false, err
 	}
 	// It has no snapshots, so destroying it never takes more than it.
 	discard := func() { run("zfs", "destroy", tmp) }
 	p, _, err := datasetProps(tmp, "mountpoint")
 	if err != nil {
 		discard()
-		return err
+		return false, err
 	}
 	tmpPath := p["mountpoint"]
 	if err := os.Chown(tmpPath, uid, gid); err != nil {
 		discard()
-		return err
+		return false, err
 	}
 	if err := os.Chmod(tmpPath, top.Mode().Perm()); err != nil {
 		discard()
-		return err
+		return false, err
 	}
 	if err := copyTree(u.Home, tmpPath); err != nil {
 		discard()
-		return err
+		return false, err
 	}
 
 	// Set the old home folder aside and put the new one in its place.
@@ -538,23 +628,23 @@ func (h *Host) moveHome(u User, st HomeState, password string) error {
 		aside = ds + asideSuffix
 		if _, err := run("zfs", "rename", ds, aside); err != nil {
 			discard()
-			return err
+			return false, err
 		}
 		putBack = func() error { _, err := run("zfs", "rename", aside, ds); return err }
 	} else {
 		aside = asideFolder(filepath.Dir(u.Home), u.Name)
 		if err := os.Rename(u.Home, aside); err != nil {
 			discard()
-			return err
+			return false, err
 		}
 		putBack = func() error { return os.Rename(aside, u.Home) }
 	}
 	if _, err := run("zfs", "rename", tmp, ds); err != nil {
 		if perr := putBack(); perr != nil {
-			return fmt.Errorf("%w; putting the old home folder back failed too, so it's at %s: %v", err, aside, perr)
+			return false, fmt.Errorf("%w; putting the old home folder back failed too, so it's at %s: %v", err, aside, perr)
 		}
 		discard()
-		return err
+		return false, err
 	}
 
 	// The old copy goes.
@@ -564,9 +654,9 @@ func (h *Host) moveHome(u User, st HomeState, password string) error {
 		err = removeTree(aside)
 	}
 	if err != nil {
-		return fmt.Errorf("the home folder was moved, but deleting the old copy at %s failed: %w", aside, err)
+		return true, fmt.Errorf("the home folder was moved, but deleting the old copy at %s failed: %w", aside, err)
 	}
-	return nil
+	return true, nil
 }
 
 // copyTree copies a folder's contents with their owners, permissions,
@@ -627,21 +717,99 @@ func (h *Host) UnlockHome(u User, password string) error {
 	case st.Unlocked:
 		return nil
 	}
+	f, path, err := h.readKeyFile(u.Name)
+	if err != nil {
+		return err
+	}
+	key, err := f.Unlock(password)
+	if errors.Is(err, homekey.ErrWrongPassword) {
+		return &WrongPasswordError{Name: u.Name}
+	} else if err != nil {
+		return err
+	}
 	p, _, err := datasetProps(st.Dataset, "keystatus")
 	if err != nil {
 		return err
 	}
 	if p["keystatus"] != "available" {
-		if err := runIn(password+"\n", "zfs", "load-key", st.Dataset); err != nil {
+		if err := runIn(homekey.Passphrase(key)+"\n", "zfs", "load-key", st.Dataset); err != nil {
 			var ce *CommandError
 			if errors.As(err, &ce) && strings.Contains(ce.Message, "Incorrect key") {
-				return &WrongPasswordError{Name: u.Name}
+				return fmt.Errorf("the key in %s doesn't open %s", path, st.Dataset)
 			}
 			return err
 		}
 	}
 	if _, err := run("zfs", "mount", st.Dataset); err != nil {
 		run("zfs", "unload-key", st.Dataset)
+		return err
+	}
+	return nil
+}
+
+func (h *Host) RecoverHome(u User, recoveryKey, password string) error {
+	if err := CheckPassword(password); err != nil {
+		return err
+	}
+	st, err := h.HomeState(u)
+	if err != nil {
+		return err
+	}
+	if !st.Encrypted {
+		return errors.New("the home folder isn't encrypted")
+	}
+	return h.relockHome(u, func(f *homekey.File) ([]byte, error) { return f.Recover(recoveryKey) }, password)
+}
+
+func (h *Host) NewRecoveryKey(u User, password string, recoveryPublic []byte) error {
+	st, err := h.HomeState(u)
+	if err != nil {
+		return err
+	}
+	if !st.Encrypted {
+		return errors.New("the home folder isn't encrypted")
+	}
+	f, path, err := h.readKeyFile(u.Name)
+	if err != nil {
+		return err
+	}
+	key, err := f.Unlock(password)
+	if errors.Is(err, homekey.ErrWrongPassword) {
+		return &WrongPasswordError{Name: u.Name}
+	} else if err != nil {
+		return err
+	}
+	if err := f.SetRecovery(key, recoveryPublic); err != nil {
+		return err
+	}
+	return homekey.Write(path, f)
+}
+
+// relockHome locks an encrypted home folder's key, opened by open, with a
+// new password, and makes that the account's password: the key file
+// first, then the account, and if that fails, the old key file goes back.
+func (h *Host) relockHome(u User, open func(*homekey.File) ([]byte, error), password string) error {
+	f, path, err := h.readKeyFile(u.Name)
+	if err != nil {
+		return err
+	}
+	key, err := open(f)
+	if err != nil {
+		return err
+	}
+	old := *f
+	if err := f.SetPassword(key, password, keyIterations); err != nil {
+		return err
+	}
+	if err := homekey.Write(path, f); err != nil {
+		return err
+	}
+	// -h 0: read the new password from standard input and hash it in
+	// the format login.conf asks for.
+	if err := runIn(password+"\n", "pw", "usermod", "-n", u.Name, "-h", "0"); err != nil {
+		if rerr := homekey.Write(path, &old); rerr != nil {
+			return fmt.Errorf("%w; putting the home folder's key file back failed too, so it opens with the new password: %v", err, rerr)
+		}
 		return err
 	}
 	return nil
