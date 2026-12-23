@@ -44,18 +44,24 @@
  * person should see, recovery key included, and then opens the new key
  * for pam_zfs_key.
  *
+ * A sign-in whose authentication didn't open the key, such as one over
+ * SSH with a key, leaves the home folder locked; the session step says so,
+ * and how to unlock it.
+ *
  * Nothing here ever refuses a sign-in; it refuses a password change that
  * would leave the home folder opening with another password than the
  * account's.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +81,7 @@
 #define DEFAULT_HELPER		"/usr/local/libexec/ut-home"
 #define PASSWORD_DATA		"pam_ut_home_password"
 #define KEY_FAILED_DATA		"pam_ut_home_key_failed"
+#define KEY_OPENED_DATA		"pam_ut_home_key_opened"
 
 /* The helper's exit statuses. */
 #define HELPER_OK		0	/* done */
@@ -84,8 +91,9 @@
 /* A key, in hexadecimal, as the helper prints it. */
 #define KEY_CHARS		64
 
-/* The data KEY_FAILED_DATA is set to. */
+/* The data KEY_FAILED_DATA and KEY_OPENED_DATA are set to. */
 static int key_failed = 1;
+static int key_opened = 1;
 
 static void
 free_password(pam_handle_t *pamh __unused, void *data, int status __unused)
@@ -121,6 +129,30 @@ has_file(pam_handle_t *pamh, const char *opt, const char *dflt,
 	    option(pamh, opt, dflt), user) >= (int)sizeof(path))
 		return (0);
 	return (lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+}
+
+/* Is a module data item set? */
+static int
+has_data(pam_handle_t *pamh, const char *name)
+{
+	const void *data;
+
+	return (pam_get_data(pamh, name, &data) == PAM_SUCCESS &&
+	    data != NULL);
+}
+
+/* Is the account's home folder a mount point, as it is once unlocked? */
+static int
+home_mounted(const char *user)
+{
+	char home[PATH_MAX];
+	struct statfs sfs;
+	struct passwd *pw;
+
+	if ((pw = getpwnam(user)) == NULL || pw->pw_dir == NULL ||
+	    realpath(pw->pw_dir, home) == NULL || statfs(home, &sfs) != 0)
+		return (0);
+	return (strcmp(sfs.f_mntonname, home) == 0);
 }
 
 /*
@@ -270,6 +302,7 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags __unused,
 	/* Nothing is kept from an earlier attempt. */
 	(void)pam_set_data(pamh, PASSWORD_DATA, NULL, NULL);
 	(void)pam_set_data(pamh, KEY_FAILED_DATA, NULL, NULL);
+	(void)pam_set_data(pamh, KEY_OPENED_DATA, NULL, NULL);
 	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
 	    !valid_user(user))
 		return (PAM_IGNORE);
@@ -289,6 +322,8 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags __unused,
 		case HELPER_OK:
 			/* For pam_zfs_key; OpenPAM forgets it after auth. */
 			(void)pam_set_item(pamh, PAM_AUTHTOK, key);
+			(void)pam_set_data(pamh, KEY_OPENED_DATA, &key_opened,
+			    NULL);
 			break;
 		case HELPER_WRONG:
 			/* Said in the session, if the password was right. */
@@ -313,7 +348,7 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
     int argc __unused, const char *argv[] __unused)
 {
 	char key[KEY_CHARS + 2], *resp;
-	const void *password, *failed;
+	const void *password;
 	const char *user;
 
 	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
@@ -338,8 +373,7 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
 			(void)pam_set_item(pamh, PAM_AUTHTOK, key);
 		explicit_bzero(key, sizeof(key));
 		(void)pam_set_data(pamh, PASSWORD_DATA, NULL, NULL);
-	} else if (pam_get_data(pamh, KEY_FAILED_DATA, &failed) ==
-	    PAM_SUCCESS && failed != NULL) {
+	} else if (has_data(pamh, KEY_FAILED_DATA)) {
 		(void)pam_info(pamh, "Your home folder stays locked: it "
 		    "doesn't open with the password you signed in with, so "
 		    "the password must have been changed some other way. "
@@ -348,7 +382,19 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
 		(void)pam_info(pamh, "Or set a new password with your "
 		    "recovery key: ut encryption recover %s", user);
 		(void)pam_set_data(pamh, KEY_FAILED_DATA, NULL, NULL);
+	} else if (!has_data(pamh, KEY_OPENED_DATA) &&
+	    has_file(pamh, "keys", DEFAULT_KEYS, user) &&
+	    !home_mounted(user)) {
+		/*
+		 * Authentication didn't open the key: there was no password,
+		 * as with an SSH key, or it was asked for in another process
+		 * than this one, as sshd's keyboard-interactive does.
+		 * pam_zfs_key has nothing to unlock the home folder with.
+		 */
+		(void)pam_info(pamh, "Your home folder is locked. Unlock it "
+		    "with: ut encryption unlock %s", user);
 	}
+	(void)pam_set_data(pamh, KEY_OPENED_DATA, NULL, NULL);
 	return (PAM_IGNORE);
 }
 

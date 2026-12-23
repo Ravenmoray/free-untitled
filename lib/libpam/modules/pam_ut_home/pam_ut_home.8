@@ -1,7 +1,7 @@
 .\"-
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt PAM_UT_HOME 8
 .Os
 .Sh NAME
@@ -60,6 +60,18 @@ as the authentication function would have.
 If the account's password didn't open the key at authentication, which
 happens only if the password was changed some other way, the session
 function says how to unlock the home folder.
+If authentication didn't open the key at all and the home folder isn't
+unlocked yet, it says the home folder is locked and how to unlock it.
+That happens when signing in over SSH with a key, which leaves the home
+folder locked, and when
+.Xr sshd 8
+asks for the password with keyboard-interactive authentication, its
+default: that runs authentication in a process of its own, so neither
+this module's key nor
+.Xr pam_zfs_key 8 Ns 's
+copy of it reaches the session.
+.Xr sshd 8
+shows the message only to interactive sessions.
 .Pp
 The password function refuses a change unless the current password,
 which
@@ -120,4 +132,5 @@ the helper
 .Xr pam 3 ,
 .Xr pam.conf 5 ,
 .Xr pam_unix 8 ,
-.Xr pam_zfs_key 8
+.Xr pam_zfs_key 8 ,
+.Xr sshd 8

@@ -8,8 +8,12 @@
 #auth		sufficient	pam_ssh.so		no_warn try_first_pass
 auth		required	pam_unix.so		no_warn try_first_pass
 # Unlock an encrypted home folder; see system.  Only sign-ins with a
-# password can: with a key, the home folder stays locked.  Home folders
-# are only encrypted at sign-in at the computer, so keys_only.
+# password can: with a key, the home folder stays locked.  Nor can
+# keyboard-interactive authentication, sshd's default way of asking for
+# the password, which runs this chain in a process of its own, so what
+# it leaves for pam_zfs_key never reaches the session; password
+# authentication runs it in sshd's.  Home folders are only encrypted at
+# sign-in at the computer, so keys_only.
 auth		optional	pam_ut_home.so		keys_only
 -auth		optional	pam_zfs_key.so		use_first_pass
 
@@ -22,6 +26,8 @@ account		required	pam_unix.so
 # session
 #session	optional	pam_ssh.so		want_agent
 session		required	pam_permit.so
+# Says when the home folder stays locked, and how to unlock it.
+session		optional	pam_ut_home.so		keys_only
 -session	optional	pam_zfs_key.so		use_first_pass
 
 # password

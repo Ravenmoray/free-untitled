@@ -183,8 +183,11 @@ when they sign out.  See `/etc/pam.d/system`.
   undone.
 - `encryption unlock NAME` and `encryption lock NAME` are for sign-ins
   that don't use the password, such as SSH with a key, which leave the
-  home folder locked.  People unlock and lock their own; anyone else's
-  needs an administrator.
+  home folder locked, and say so.  People unlock and lock their own;
+  anyone else's needs an administrator.  Over SSH, only password
+  authentication unlocks it: keyboard-interactive, sshd's default way of
+  asking for the password, authenticates in a process of its own, and
+  what it opens never reaches the session.
 - `encryption recover NAME` asks for the recovery key and a new
   password, and sets it: the key file opens with it from then on, and so
   does the account.  The recovery key keeps working.  It's typed as
