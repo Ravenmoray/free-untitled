@@ -67,10 +67,53 @@ printf 'bea password 1\n' | ut user add bea --password
 ut encryption on bea --at-sign-in
 @login bea bea password 1
 @match Your recovery key: [0-9A-Z]{4}(-[0-9A-Z]{4}){5}
+@match That.s right\.
 zfs get -H -o value encryption,keystatus zroot/home/bea
 @match ^aes-256-gcm$
 @match ^available$
 @login root
+
+# At a terminal, ut asks for the end of a new recovery key
+printf 'ada password 3\nwrong\nwrong\nwrong\n' | script -q /dev/null ut encryption new-recovery-key ada
+@match Made a new recovery key
+@match That isn't how it ends
+@match Make a new recovery key once you can write it down
+
+# SSH keys are kept outside home folders, so a key signs in while an
+# encrypted one is locked, and the password then unlocks it, once
+ssh-keygen -q -t ed25519 -N '' -C ada@smoke -f /root/ada_key && echo made
+@match ^made$
+[exit=2] ut ssh-keys add ada /root/ada_key
+@match holds a private key
+ut ssh-keys add ada /root/ada_key.pub
+@match Let the key ada@smoke \(SHA256:
+stat -f '%Sp %Su' /etc/ssh/keys /etc/ssh/keys/ada
+@match ^drwxr-xr-x root$
+@match ^-rw-r--r-- root$
+ut ssh-keys list ada
+@match ada@smoke
+[timeout=600] service sshd onestart > /dev/null 2>&1; service sshd onestatus
+@match is running
+zfs get -H -o value keystatus zroot/home/ada
+@match ^unavailable$
+ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost 'echo signed in as $(id -un)'
+@match ^signed in as ada$
+@send ssh -tt -i /root/ada_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost
+[timeout=180] @expect Type your password to unlock your home folder
+@expect Password for ada: 
+@send ada password 3
+[timeout=180] @expect Unlocked ada's home folder
+# Unlocked, the shell is in the home folder (~), and reads ~/.profile.
+[timeout=180] @expect ada@\S+:~ \$ 
+@send cat note.txt; exit
+@expect @@PROMPT@@ 
+@match ^hello
+[timeout=120] n=0; until [ "$(zfs get -H -o value keystatus zroot/home/ada)" = unavailable ] || [ $n -ge 60 ]; do sleep 1; n=$((n+1)); done; zfs get -H -o value keystatus zroot/home/ada
+@match ^unavailable$
+ut ssh-keys remove ada ada@smoke
+@match Stopped the key ada@smoke
+[exit=255] ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost true
+service sshd onestop
 
 # Turning encryption off, and deleting an account, delete the key files
 printf 'ada password 3\n' | ut encryption unlock ada
@@ -102,9 +145,13 @@ ut setup restart
 @send grace password 1
 @expect Encrypt your home folder\? \[Y/n\] 
 @send
-[timeout=900] @expect then press\s+Return\. 
-@match recovery key: [0-9A-Z]{4}(-[0-9A-Z]{4}){5}
-@send
+[timeout=900] @expect recovery key: [0-9A-Z]{4}(?:-[0-9A-Z]{4}){3}-([0-9A-Z]{4}-[0-9A-Z]{4})\s[\s\S]*type its last two groups: 
+@match away from the computer
+@send 0000-0000
+@expect type its last two groups: 
+@match That isn't how it ends
+@send {1}
+@expect That's right\.
 @expect Computer name \[untitled\]: 
 @send smoke-setup
 @expect Turn on remote sign-in\? \[y/N\] 
@@ -134,6 +181,24 @@ ut history
 @match Changed the keyboard layout to English \(UK\)
 @match Created the account grace as an administrator
 @match The computer is set up
+
+# Crash dumps are off, since a dump would hold unlocked folders' keys.
+# They can only be turned on encrypted, to a public key, and the test
+# image has no swap partition to save them in, so nothing changes.
+ut crash-dumps status
+@match ^Crash dumps are off
+sysrc -n dumpdev
+@match ^NO$
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/dump-private.pem 2>/dev/null && openssl pkey -in /tmp/dump-private.pem -pubout -out /tmp/dump-public.pem && echo made
+@match ^made$
+[exit=2] ut crash-dumps on /tmp/dump-private.pem
+@match holds a private key
+[exit=1] ut crash-dumps on /tmp/dump-public.pem
+@match swap partition
+ut crash-dumps status
+@match ^Crash dumps are off
+[exit=1] grep dumpon_flags /etc/rc.conf
+rm -f /tmp/dump-private.pem /tmp/dump-public.pem
 
 # No password or recovery key is in a log or in history
 [exit=1] grep -E 'password [0-9]' /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl

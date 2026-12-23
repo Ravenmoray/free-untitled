@@ -59,6 +59,12 @@ const (
 	// the command line, recorded in history or shown in output.  The CLI
 	// asks for it, or reads it from standard input.
 	Secret Kind = "secret"
+	// File is a file's contents, such as a public key.  On the command
+	// line it's the file's name, which the CLI reads as the person
+	// running it, so their own permissions decide what it can read; it
+	// sends the contents.  It's never a secret: the CLI refuses a file
+	// that holds a private key.
+	File Kind = "file"
 )
 
 // Arg describes one argument.  Positional arguments are given in order
@@ -147,6 +153,14 @@ func (s Spec) Positionals() []Arg {
 	return out
 }
 
+// HoldsPrivateKey reports whether text holds a private key: PEM, OpenSSH
+// and PuTTY's formats.
+func HoldsPrivateKey(text string) bool {
+	return strings.Contains(text, "PRIVATE KEY-----") ||
+		strings.Contains(text, "PuTTY-User-Key-File") ||
+		strings.Contains(text, "Private-Lines:")
+}
+
 // Validate checks a set of argument values against the spec, fills in
 // defaults, and returns the completed set.
 func (s Spec) Validate(in map[string]string) (map[string]string, error) {
@@ -165,6 +179,11 @@ func (s Spec) Validate(in map[string]string) (map[string]string, error) {
 			var n int
 			if _, err := fmt.Sscanf(v, "%d", &n); err != nil || fmt.Sprint(n) != v {
 				return nil, fmt.Errorf("%s must be a whole number, not %q", name, v)
+			}
+		case File:
+			// Whatever the client, a private key goes no further.
+			if HoldsPrivateKey(v) {
+				return nil, fmt.Errorf("%s holds a private key, which should stay where it is; give the public key instead", name)
 			}
 		}
 		out[name] = v

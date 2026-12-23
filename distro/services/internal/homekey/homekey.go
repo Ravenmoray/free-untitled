@@ -321,10 +321,19 @@ func formatRecovery(raw []byte) string {
 	return b.String()
 }
 
-// parseRecovery reads a recovery key as people type it: in any case,
-// with or without dashes and spaces, and with O for 0 and I or L for 1.
-func parseRecovery(s string) ([]byte, error) {
-	var syms []byte
+// RecoveryKeyEndsWith reports whether typed, read as parseRecovery reads
+// a recovery key, is the last groups groups of recoveryKey: what someone
+// types to show they've written a new recovery key down.
+func RecoveryKeyEndsWith(recoveryKey, typed string, groups int) bool {
+	want := recoverySymbols(recoveryKey)
+	n := groups * 4
+	return n > 0 && len(want) >= n && recoverySymbols(typed) == want[len(want)-n:]
+}
+
+// recoverySymbols is s as recovery key symbols: upper case, without
+// dashes and spaces, O read as 0 and I or L as 1.
+func recoverySymbols(s string) string {
+	var b strings.Builder
 	for _, r := range strings.ToUpper(s) {
 		switch {
 		case r == '-' || r == ' ' || r == '\t':
@@ -334,6 +343,16 @@ func parseRecovery(s string) ([]byte, error) {
 		case r == 'I' || r == 'L':
 			r = '1'
 		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// parseRecovery reads a recovery key as people type it: in any case,
+// with or without dashes and spaces, and with O for 0 and I or L for 1.
+func parseRecovery(s string) ([]byte, error) {
+	var syms []byte
+	for _, r := range recoverySymbols(s) {
 		i := strings.IndexRune(recoveryAlphabet, r)
 		if i < 0 {
 			return nil, &FormatError{Reason: fmt.Sprintf("it has %q in it", r)}

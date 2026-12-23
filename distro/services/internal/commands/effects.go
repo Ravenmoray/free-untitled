@@ -45,6 +45,9 @@ func Effects(sys system.System) effect.Set {
 		KindTimeZone: timeZoneHandler{sys},
 		KindKeyboard: keyboardHandler{sys},
 		KindSetup:    setupHandler{sys},
+
+		KindCrashDumps: crashDumpsHandler{sys},
+		KindSSHKeys:    sshKeysHandler{sys},
 	}
 }
 

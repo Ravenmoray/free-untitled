@@ -666,7 +666,8 @@ func userCommands(sys system.System) []*core.Command {
 				}
 				// A request to encrypt the home folder at sign-in goes
 				// with the account, and comes back if it does.
-				intents := []core.Intent{{Kind: KindHomeEncryptAtSignIn, Target: name, To: effect.Absent}}
+				intents := []core.Intent{{Kind: KindHomeEncryptAtSignIn, Target: name, To: effect.Absent},
+					{Kind: KindSSHKeys, Target: name, To: effect.Absent}}
 				for _, g := range groups {
 					intents = append(intents, core.Intent{Kind: KindMember, Target: memberTarget(g, name), To: effect.Absent})
 				}

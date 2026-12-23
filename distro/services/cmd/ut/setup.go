@@ -169,9 +169,17 @@ func (a *assistant) steps(steps []protocol.SetupStep) error {
 			if err != nil {
 				return err
 			}
-			if a.runStep(s, args) {
+			if shown, ok := a.runStep(s, args); ok {
 				a.answers[s.ID] = args
-				if s.Pause != "" {
+				key := shown[s.TypeBack]
+				switch {
+				case s.TypeBack != "" && key != "":
+					// Typing the key's end back is how to go on.
+					fmt.Fprintln(a.out, "\n"+wrap(s.Pause, 72))
+					if err := checkWrittenDown(a.in, a.out, args["name"], key); err != nil {
+						return err
+					}
+				case s.Pause != "":
 					fmt.Fprint(a.out, "\n"+wrap(s.Pause, 72)+" ")
 					if _, err := a.line(); err != nil {
 						return err
@@ -412,23 +420,32 @@ func printChoices(w io.Writer, list []choice) {
 }
 
 // runStep runs a step's command, then its Then commands, and says how
-// it went.
-func (a *assistant) runStep(s protocol.SetupStep, args map[string]string) bool {
+// it went.  It returns the string values in their data, for TypeBack.
+func (a *assistant) runStep(s protocol.SetupStep, args map[string]string) (map[string]string, bool) {
+	shown := map[string]string{}
 	for _, cmd := range append([]string{s.Command}, s.Then...) {
 		resp, err := a.call(cmd, a.argsFor(cmd, args))
 		if err != nil {
 			fmt.Fprintf(a.out, "ut: %v\n", err)
-			return false
+			return nil, false
 		}
 		if !resp.OK {
 			a.showError(resp)
-			return false
+			return nil, false
 		}
 		if text := withoutUndoHint(resp.Text); text != "" {
 			fmt.Fprintln(a.out, text)
 		}
+		var data map[string]any
+		if json.Unmarshal(resp.Data, &data) == nil {
+			for k, v := range data {
+				if s, ok := v.(string); ok {
+					shown[k] = s
+				}
+			}
+		}
 	}
-	return true
+	return shown, true
 }
 
 // withoutUndoHint drops the line that says how to undo a change, which

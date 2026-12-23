@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -39,10 +41,43 @@ func newAssistant(t *testing.T, sys system.System, input string) (*assistant, *c
 
 func lines(answers ...string) string { return strings.Join(answers, "\n") + "\n" }
 
+// typeBack stands for the end of the recovery key the assistant has
+// just shown, which a liveInput types when it gets there.
+const typeBack = "\x00type back"
+
+// liveInput gives the assistant one line at a time, so that a line can
+// depend on what it has shown so far.
+type liveInput struct {
+	lines []string
+	out   *strings.Builder
+}
+
+func (l *liveInput) Read(p []byte) (int, error) {
+	if len(l.lines) == 0 {
+		return 0, io.EOF
+	}
+	line := l.lines[0]
+	l.lines = l.lines[1:]
+	if line == typeBack {
+		keys := regexp.MustCompile(`recovery key: (\S+)`).FindAllStringSubmatch(l.out.String(), -1)
+		if len(keys) > 0 {
+			k := keys[len(keys)-1][1]
+			line = strings.ToLower(strings.ReplaceAll(k[len(k)-9:], "-", " "))
+		}
+	}
+	return copy(p, line+"\n"), nil
+}
+
+func newLiveAssistant(t *testing.T, sys system.System, answers ...string) (*assistant, *core.Engine, *strings.Builder) {
+	a, e, out := newAssistant(t, sys, "")
+	a.in = bufio.NewReader(&liveInput{lines: answers, out: out})
+	return a, e, out
+}
+
 func TestSetupAssistant(t *testing.T) {
 	sys := system.NewFake() // has ada, an administrator, and Wi-Fi
 	const pw = "pw grace 1"
-	a, e, out := newAssistant(t, sys, lines(
+	a, e, out := newLiveAssistant(t, sys,
 		"gb",           // keyboard, by its ID
 		"",             // Wi-Fi: connected already, so no other network
 		"london",       // time zone: one match
@@ -51,12 +86,13 @@ func TestSetupAssistant(t *testing.T) {
 		"Grace Hopper", // full name
 		"",             // account name: the suggestion
 		pw, pw,         // password, twice
-		"",       // encrypt the home folder: yes
-		"",       // ... recovery key written down
-		"studio", // computer name
-		"",       // remote sign-in: no
-		"n",      // check for updates: no
-	))
+		"",        // encrypt the home folder: yes
+		"F00-B4R", // ... the recovery key's end, wrong
+		typeBack,  // ... and right, in lower case without the dash
+		"studio",  // computer name
+		"",        // remote sign-in: no
+		"n",       // check for updates: no
+	)
 	if code := a.run(); code != exitOK {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -66,6 +102,7 @@ func TestSetupAssistant(t *testing.T) {
 		"Keyboard  (1 of 8)", "Now: Connected to Home",
 		"Use Europe/London (Britain (UK), Guernsey, Isle of Man, Jersey)?",
 		"Account name [grace]:", "recovery key", "Write the recovery key down",
+		"type its last two groups: That isn't how it ends. Here it is again", "That's right.",
 		"Renamed the system to studio", "The computer is set up.", "Sign in as grace.",
 	} {
 		if !strings.Contains(text, want) {
@@ -174,5 +211,33 @@ func TestPick(t *testing.T) {
 	}
 	if _, ok := pick(list, "3"); ok {
 		t.Error("picked a number past the end")
+	}
+}
+
+func TestCheckWrittenDown(t *testing.T) {
+	const key = "7KQ2-M9XD-0A1B-C2D3-E4F5-G6H7"
+	for _, c := range []struct {
+		input string
+		err   error
+		want  []string
+	}{
+		{"e4f5-g6h7\n", nil, []string{"That's right."}},
+		{"G6H7\nE4F5G6H7\n", nil, []string{"That isn't how it ends", "  " + key, "That's right."}},
+		{"x\ny\nz\n", nil, []string{"Make a new recovery key once you can write it down: ut encryption new-recovery-key ada"}},
+		{"", errStopped, []string{"Make a new recovery key"}},
+	} {
+		out := &strings.Builder{}
+		err := checkWrittenDown(bufio.NewReader(strings.NewReader(c.input)), out, "ada", key)
+		if err != c.err {
+			t.Errorf("%q: %v, want %v", c.input, err, c.err)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%q: didn't say %q:\n%s", c.input, w, out)
+			}
+		}
+		if strings.Count(out.String(), typeBackPrompt) > typeBackTries {
+			t.Errorf("%q: asked more than %d times:\n%s", c.input, typeBackTries, out)
+		}
 	}
 }

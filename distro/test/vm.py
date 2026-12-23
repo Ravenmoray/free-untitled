@@ -30,7 +30,9 @@ Script lines:
   @signin USER [PW]   sign in at the login prompt the console shows
   @logout             sign out, and leave the console to what follows
   @expect REGEX       wait for the console to show REGEX ([timeout=S])
-  @send TEXT          type TEXT and Return; @send alone, just Return
+  @send TEXT          type TEXT and Return; @send alone, just Return.
+                      {1} is what the first group matched, in the last
+                      @expect that had one
   @passwd OLD|NEW     change the password with passwd(1)
   @reboot             restart, and sign in as root again
   @match REGEX        the last step's output should match REGEX
@@ -249,15 +251,17 @@ def login(user="root", password=None):
         expect(r"Password:", 60)
         send(password + "\r")
     # Encrypting a home folder at sign-in happens here.  Once it has
-    # shown a recovery key, it waits for Return.
+    # shown a recovery key, it asks for the key's last two groups.
     shown = ""
     while True:
         before, (what,) = expect(
-            r"(# |\$ |% |Press Return once you have written it down\. )", 900)
+            r"(# |\$ |% |type its last two groups: )", 900)
         shown += before
-        if what.startswith("Press Return"):
-            shown += what + "[Return]\n"
-            send("\r")
+        if what.startswith("type its"):
+            keys = re.findall(r"recovery key: (\S+)", shown)
+            end = keys[-1][-9:] if keys else ""
+            shown += what + end + "\n"
+            send(end + "\r")
             continue
         break
     send("export PS1='@@PROM''PT@@ ' PAGER=cat TERM=dumb\r")
@@ -275,6 +279,7 @@ try:
     print(f"[login prompt after {time.time() - started:.0f}s]", flush=True)
     login()
     last = ""           # the last step's output, for @match
+    expected = []       # what the last @expect's groups matched, for @send
     for lineno, line in enumerate(script, 1):
         cmd = line.rstrip("\n")
         if not cmd.strip():
@@ -337,7 +342,8 @@ try:
             continue
         if cmd.startswith("@expect "):
             pattern = cmd[len("@expect "):]
-            before, (seen,) = expect("(" + pattern + ")", timeout)
+            before, (seen, *groups) = expect("(" + pattern + ")", timeout)
+            expected = groups or expected
             shown = (before + seen).replace("\r", "")
             for l in shown.split("\n"):
                 print("  | " + l)
@@ -345,7 +351,8 @@ try:
             last = shown
             continue
         if cmd == "@send" or cmd.startswith("@send "):
-            send(cmd[len("@send "):] + "\r")
+            send(re.sub(r"\{(\d)\}", lambda m: expected[int(m.group(1)) - 1],
+                        cmd[len("@send "):]) + "\r")
             continue
         if cmd.startswith(("@login ", "@signin ")):
             # Sign in at the console, signing out first for @login, so

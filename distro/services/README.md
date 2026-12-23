@@ -49,6 +49,8 @@ salted hash so undo can tell whether the password changed since.
 | update | `check`, `install`, `versions`, `use`, `remove` |
 | encryption | `status`, `on`, `off`, `unlock`, `lock`, `recover`, `new-recovery-key` |
 | setup | `status`, `steps`, `finish`, `restart`; and `ut setup`, the assistant |
+| crash-dumps | `status`, `on`, `off` |
+| ssh-keys | `list`, `add`, `remove` |
 | (built in) | `history`, `undo` |
 
 Startup tasks, such as netif, run once when the computer starts and
@@ -155,7 +157,11 @@ encrypted with ZFS native encryption and a random key of its own.  That
 key is kept in a key file, `/home/.keys/ada`, readable by root only,
 locked twice: with the person's password, and with a recovery key, which
 is shown once, to write down, and opens the home folder if the password
-is forgotten.  When they sign in with the password, pam_ut_home(8) opens
+is forgotten.  Wherever one is shown to someone at a terminal (`ut`,
+`ut setup` and sign-in), they type its last two groups back to show
+they've written it down; after a wrong answer it's shown again, and
+after three they're told how to make a new one, and it goes on.  A
+script or the agent gets it in `--json`'s data, and isn't asked.  When they sign in with the password, pam_ut_home(8) opens
 the key and pam_zfs_key unlocks the home folder with it; it locks again
 when they sign out.  See `/etc/pam.d/system`.
 
@@ -188,7 +194,11 @@ when they sign out.  See `/etc/pam.d/system`.
   anyone else's needs an administrator.  Over SSH, only password
   authentication unlocks it: keyboard-interactive, sshd's default way of
   asking for the password, authenticates in a process of its own, and
-  what it opens never reaches the session.
+  what it opens never reaches the session.  So after a sign-in that
+  leaves it locked, pam_ut_home sets `UT_HOME_LOCKED`, and
+  `/etc/profile.d/ut-home.sh` asks for the password once and unlocks it,
+  in shells that read `/etc/profile`, such as sh, the default; Control-C
+  goes on without.  It locks again when the last session ends.
 - `encryption recover NAME` asks for the recovery key and a new
   password, and sets it: the key file opens with it from then on, and so
   does the account.  The recovery key keeps working.  It's typed as
@@ -289,6 +299,38 @@ moves anything inside the mount point onto the new file system, login
 included, so the folder stayed busy at sign-out and wasn't locked.  A
 `.hushlogin` in an encrypted home folder can't be seen before it's
 unlocked, so it doesn't quiet sign-in.
+
+**Crash dumps are off.**  ZFS keeps an unlocked home folder's key in
+kernel memory, and a crash dump saves kernel memory, so the images set
+`dumpdev="NO"`.  To find out why a computer crashes, `crash-dumps on
+PUBLIC-KEY` saves dumps encrypted to an RSA public key, made on another
+computer that keeps the private key (dumpon(8) `-k`); `crash-dumps
+off`, or undo, stops them again.  It never turns on unencrypted dumps,
+and it's security-sensitive, so the agent asks first.  A dump goes to
+the swap partition, so a computer without one can't save them, and the
+command says so and changes nothing.
+
+### SSH keys
+
+sshd reads each person's keys from `/etc/ssh/keys/NAME`, which root
+owns and everyone may read (sshd reads it as the person signing in),
+not from `~/.ssh/authorized_keys`.  Outside the home folder, a key
+signs in while an encrypted home folder is locked; and since only root
+can change the file, a program running as someone, the agent included,
+can't add a way in behind their back.
+
+- `ssh-keys list NAME` shows NAME's keys: fingerprint, type and comment.
+- `ssh-keys add NAME FILE` adds the keys in a `.pub` or authorized_keys
+  file, read as the person running `ut`.  People add their own; anyone
+  else's, and the agent, need an administrator.  It takes Ed25519,
+  ECDSA, security keys (`sk-`) and RSA of 2048 bits or more, without
+  options such as `command=`, and refuses a private key without sending
+  it anywhere.  `ssh-copy-id` writes `~/.ssh/authorized_keys`, which
+  isn't read: use this instead.
+- `ssh-keys remove NAME KEY` removes a key by fingerprint or comment.
+
+Each can be undone, and deleting an account deletes its keys, which
+undoing that brings back.
 
 ### Setup assistant
 

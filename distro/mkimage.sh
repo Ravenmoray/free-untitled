@@ -117,6 +117,13 @@ if command -v go >/dev/null 2>&1; then
 	cp "$SRCDIR/distro/services/libexec/ut-console" \
 	    "$ROOT/usr/local/libexec/ut-console"
 	metalog_add usr/local/libexec/ut-console 0555
+	# After an SSH key sign-in, ask for the password to unlock an
+	# encrypted home folder.  The keys are in /etc/ssh/keys.
+	cp "$SRCDIR/distro/services/etc/profile.d/ut-home.sh" \
+	    "$ROOT/etc/profile.d/ut-home.sh"
+	metalog_add etc/profile.d/ut-home.sh
+	mkdir -p "$ROOT/etc/ssh/keys"
+	metalog_add etc/ssh/keys 0755
 	printf '%s\n' '' '#' \
 	    "# $DISTRO_NAME: the console's sign-in, which runs the setup assistant" \
 	    '# until the computer is set up.  See /usr/local/libexec/ut-console.' \
@@ -152,7 +159,9 @@ zpool_reguid="zroot"
 zpool_upgrade="zroot"
 ifconfig_DEFAULT="DHCP inet6 accept_rtadv"
 growfs_enable="YES"
-dumpdev="AUTO"
+# A crash dump would hold the keys of unlocked home folders: see
+# 'ut crash-dumps' to save them encrypted while chasing a crash.
+dumpdev="NO"
 EOF
 if [ -n "$SERVICES" ]; then
 	echo 'utd_enable="YES"' >> "$ROOT/etc/rc.conf"

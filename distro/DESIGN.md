@@ -304,6 +304,18 @@ encryption, the computer's name, remote sign-in and updates.
   the login window should show progress, where the console only prints
   a line before and after; and a person who only ever signs in over SSH
   waits forever, so should `ut` suggest signing in at the computer?
+- **Crash dumps, SSH keys and a lost recovery key.** Decided: a crash
+  dump holds kernel memory, unlocked home folders' keys among it, so
+  dumps are off (`dumpdev="NO"`), and `ut crash-dumps on` saves them
+  only encrypted to a public key whose private key stays on another
+  computer.  SSH keys live in `/etc/ssh/keys`, root-owned and changed
+  only through `ut ssh-keys`, so a key sign-in works while the home
+  folder is locked (the password is then asked for once, to unlock it),
+  and nothing running as the person can add a way in.  And since losing
+  both the password and the recovery key loses the files, the person
+  types the end of a new recovery key back before going on.  Still open:
+  reminders to check the recovery key is still at hand, and backups
+  keyed separately, so that a lost key doesn't mean lost files.
 - **Encrypted by default.** Should the first-run assistant encrypt the
   first account's home folder, as a Mac turns FileVault on?  Recovery is
   settled now, so it could, showing the recovery key as the last step.

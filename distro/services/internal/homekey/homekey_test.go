@@ -176,3 +176,19 @@ func TestDefaultIterationsTakeAMoment(t *testing.T) {
 	}
 	t.Logf("locking and unlocking with %d rounds took %v", DefaultIterations, time.Since(start))
 }
+
+func TestRecoveryKeyEndsWith(t *testing.T) {
+	const key = "7KQ2-M9XD-0A1B-C2D3-E4F5-G6H7"
+	for typed, want := range map[string]bool{
+		"E4F5-G6H7": true, "e4f5g6h7": true, "E4F5 G6H7": true, " e4f5-g6h7 ": true,
+		"G6H7": false, "C2D3-E4F5": false, "": false, "E4F5-G6H8": false,
+	} {
+		if got := RecoveryKeyEndsWith(key, typed, 2); got != want {
+			t.Errorf("%q: %v, want %v", typed, got, want)
+		}
+	}
+	// O for 0 and I or L for 1, as when recovering.
+	if !RecoveryKeyEndsWith(key, "oaib-c2d3-e4f5-g6h7", 4) || !RecoveryKeyEndsWith(key, "0ALB C2D3 E4F5 G6H7", 4) {
+		t.Error("O, I and L aren't read as 0 and 1")
+	}
+}

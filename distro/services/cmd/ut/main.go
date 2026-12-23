@@ -99,6 +99,10 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
+	if err := cli.ReadFiles(spec, args, os.Stdin); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return exitUsage
+	}
 	for _, a := range cli.SecretsToAsk(spec, args) {
 		if opts.DryRun {
 			// A preview never uses the secret, so don't ask for it.
@@ -132,6 +136,13 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	if resp.OK {
 		if resp.Text != "" {
 			fmt.Fprintln(stdout, resp.Text)
+		}
+		// Someone at a terminal checks they've written a new recovery
+		// key down; a script or the agent gets it in --json's data.
+		if key := shownRecoveryKey(resp.Data); key != "" {
+			if in := typeBackInput(); in != nil {
+				checkWrittenDown(in, stdout, args["name"], key)
+			}
 		}
 		return exitOK
 	}

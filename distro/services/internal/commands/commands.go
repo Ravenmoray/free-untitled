@@ -29,6 +29,8 @@ func All(sys system.System) []*core.Command {
 	out = append(out, regionCommands(sys)...)
 	out = append(out, suggestNameCommand(sys))
 	out = append(out, setupCommands(sys)...)
+	out = append(out, crashDumpCommands(sys)...)
+	out = append(out, sshKeyCommands(sys)...)
 	return out
 }
 

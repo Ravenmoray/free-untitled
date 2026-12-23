@@ -248,6 +248,8 @@ way, or rebase `distro/main` onto it.
    be reached here, mitigates them and then patches them, and keeps a
    registry of keys and certificates.  Rotating keys stays
    security-sensitive: the system prepares it and a person confirms.
-   See DESIGN.md.
+   See DESIGN.md.  *(Started: crash dumps are off, and only saved
+   encrypted; SSH keys live outside home folders, changed only through
+   `ut ssh-keys`; a new recovery key is typed back before going on.)*
 9. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
    *(The test image boots in QEMU; real hardware is next.)*

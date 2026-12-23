@@ -52,11 +52,13 @@ for stage; do
 		# vm.py reports a failure as an annotation on the script's line.
 		echo ">>> Test the image ($ARCH)"
 		{
+			# set -e would leave before the status is kept.
+			status=0
 			python3 "$SRCDIR/distro/test/vm.py" "$IMAGE" \
 			    "$OUT/logs/console-$ARCH.log" $VMFLAGS --check \
 			    --script "$SRCDIR/distro/test/smoke.cmds" \
-			    --work "$OUT/vm-$ARCH"
-			echo $? > "$OUT/logs/test-$ARCH.status"
+			    --work "$OUT/vm-$ARCH" || status=$?
+			echo $status > "$OUT/logs/test-$ARCH.status"
 		} 2>&1 | tee "$OUT/logs/test-$ARCH.out"
 		status=$(cat "$OUT/logs/test-$ARCH.status")
 		rm -rf "$OUT/logs/test-$ARCH.status" "$OUT/vm-$ARCH"

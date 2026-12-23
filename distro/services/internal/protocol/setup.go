@@ -23,6 +23,14 @@ type SetupStep struct {
 	// assistant waits for the person to go on: to write down a recovery
 	// key, say.
 	Pause string `json:"pause,omitempty"`
+	// TypeBack names a recovery key in the command's data, such as
+	// recovery_key.  Once Pause is shown, the person types the key's
+	// last two groups to go on, which checks they've written it down:
+	// read as recovery keys are, in any case, with or without the dash,
+	// O as 0 and I or L as 1.  After a wrong answer the key is shown
+	// again; after three, the assistant says how to make a new one later
+	// and goes on.
+	TypeBack string `json:"type_back,omitempty"`
 }
 
 // SetupField is one of a step's command's arguments.

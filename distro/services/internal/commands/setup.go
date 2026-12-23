@@ -102,7 +102,8 @@ func setupSteps(sys system.System) ([]protocol.SetupStep, error) {
 			{Arg: "name", From: "account.name"},
 			{Arg: "password", From: "account.password"},
 		},
-		Pause: "Write the recovery key down and keep it somewhere safe, then press Return.",
+		Pause:    "Write the recovery key down and keep it somewhere safe, away from the computer.",
+		TypeBack: "recovery_key",
 	})
 
 	host, err := sys.Hostname()

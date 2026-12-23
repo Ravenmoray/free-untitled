@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -151,5 +153,45 @@ func TestSecretNotNeededWithAnOption(t *testing.T) {
 	}
 	if _, err := spec.Validate(args); err == nil {
 		t.Fatal("validated without the password or --at-sign-in")
+	}
+}
+
+func TestReadFiles(t *testing.T) {
+	spec := registry.Spec{Name: "crash-dumps on", Args: []registry.Arg{
+		{Name: "public-key", Kind: registry.File, Required: true, Positional: true},
+	}}
+	dir := t.TempDir()
+	pub := filepath.Join(dir, "key.pub")
+	os.WriteFile(pub, []byte("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"), 0o644)
+	args := map[string]string{"public-key": pub}
+	if err := ReadFiles(spec, args, strings.NewReader("")); err != nil || !strings.HasPrefix(args["public-key"], "-----BEGIN PUBLIC KEY") {
+		t.Fatalf("%v: %q", err, args["public-key"])
+	}
+
+	// - is standard input.
+	args = map[string]string{"public-key": "-"}
+	if err := ReadFiles(spec, args, strings.NewReader("ssh-ed25519 AAAA me")); err != nil || args["public-key"] != "ssh-ed25519 AAAA me" {
+		t.Fatalf("%v: %q", err, args["public-key"])
+	}
+
+	// A private key is never sent.
+	for _, text := range []string{
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbg==\n-----END OPENSSH PRIVATE KEY-----\n",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n",
+		"PuTTY-User-Key-File-3: ssh-ed25519\n",
+	} {
+		priv := filepath.Join(dir, "key")
+		os.WriteFile(priv, []byte(text), 0o600)
+		args = map[string]string{"public-key": priv}
+		err := ReadFiles(spec, args, strings.NewReader(""))
+		if err == nil || !strings.Contains(err.Error(), "private key") || args["public-key"] != priv {
+			t.Errorf("%q: %v, %q", text[:20], err, args["public-key"])
+		}
+	}
+
+	// A missing file says so.
+	args = map[string]string{"public-key": filepath.Join(dir, "nope")}
+	if err := ReadFiles(spec, args, strings.NewReader("")); err == nil || !strings.Contains(err.Error(), "can't read") {
+		t.Fatalf("missing file: %v", err)
 	}
 }

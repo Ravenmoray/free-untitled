@@ -52,8 +52,12 @@ system services to encrypt the home folder, and shows the person each
 line the helper prints, even with
 .Dv PAM_SILENT .
 Encrypting takes as long as copying the home folder does, and shows a
-recovery key; the module then asks the person to press Return once they
-have written it down.
+recovery key; the module then asks the person to type its last two
+groups, to check they have written it down, as
+.Xr ut 1
+does.
+After a wrong answer it shows the key again; after three, or if nothing
+is typed, it says how to make a new one, and the sign-in goes on.
 It opens the new key for
 .Xr pam_zfs_key 8
 as the authentication function would have.
@@ -72,6 +76,21 @@ this module's key nor
 copy of it reaches the session.
 .Xr sshd 8
 shows the message only to interactive sessions.
+It also sets
+.Ev UT_HOME_LOCKED
+to 1 in the session's environment, and
+.Pa /etc/profile.d/ut-home.sh
+then asks for the password once, to unlock the home folder, in shells
+that read
+.Pa /etc/profile .
+.Xr sshd 8
+reads each person's SSH keys from
+.Pa /etc/ssh/keys ,
+outside the home folders, so that a key signs in while the home folder
+is locked; see
+.Xr ut 1 Ns 's
+.Cm ssh-keys
+commands.
 .Pp
 The password function refuses a change unless the current password,
 which
@@ -125,6 +144,10 @@ key files, readable by root only
 requests to encrypt home folders at sign-in
 .It Pa /usr/local/libexec/ut-home
 the helper
+.It Pa /etc/profile.d/ut-home.sh
+asks for the password after a sign-in that left the home folder locked
+.It Pa /etc/ssh/keys
+each person's SSH keys
 .El
 .Sh SEE ALSO
 .Xr login 1 ,

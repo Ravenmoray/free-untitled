@@ -24,6 +24,8 @@ type Fake struct {
 	fsHomes   map[string]*fakeHome // account name -> its home folder's file system
 	signedIn  map[string]bool
 	region    fakeRegion
+	dumpKey   string // the key crash dumps are encrypted to; "" when off
+	sshKeys   map[string][]string
 	requests  map[string]int // account name -> user ID, to encrypt at sign-in
 	homeUsed  int64
 	homeFree  int64
@@ -63,6 +65,7 @@ func NewFake() *Fake {
 		homeUsed:  1 << 20,
 		homeFree:  10 << 30,
 		Fail:      map[string]error{},
+		sshKeys:   map[string][]string{},
 		now:       time.Now,
 	}
 }

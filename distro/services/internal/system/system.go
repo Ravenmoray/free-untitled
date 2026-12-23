@@ -50,6 +50,8 @@ type System interface {
 	Network
 	Updates
 	Region
+	CrashDumps
+	SSHKeys
 }
 
 // Users is the part of System that manages login accounts.

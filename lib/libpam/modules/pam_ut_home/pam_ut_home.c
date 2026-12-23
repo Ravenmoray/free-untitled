@@ -58,6 +58,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -90,6 +91,18 @@
 
 /* A key, in hexadecimal, as the helper prints it. */
 #define KEY_CHARS		64
+
+/*
+ * How sign-in's helper shows a new recovery key, which the person then
+ * types the last two groups of, to check they've written it down, as
+ * ut(1) asks: up to three times, showing it again after a wrong answer.
+ */
+#define RECOVERY_LINE		"Your recovery key: "
+#define RECOVERY_SIZE		64
+#define TYPE_BACK_PROMPT	"To check you've written it down, type its " \
+				"last two groups: "
+#define TYPE_BACK_CHARS		8
+#define TYPE_BACK_TRIES		3
 
 /* The data KEY_FAILED_DATA and KEY_OPENED_DATA are set to. */
 static int key_failed = 1;
@@ -158,11 +171,13 @@ home_mounted(const char *user)
 /*
  * Run the helper with input on its standard input, and return its exit
  * status, or -1.  Unless out is given, each line it prints is shown to
- * the person as it prints it; otherwise out gets what it prints.
+ * the person as it prints it, and a recovery key among them is copied
+ * to shown, if given; otherwise out gets what it prints.
  */
 static int
 run_helper(pam_handle_t *pamh, const char *mode, const char *user,
-    const char *input, size_t inlen, char *out, size_t outsize)
+    const char *input, size_t inlen, char *out, size_t outsize,
+    char *shown, size_t shownsize)
 {
 	struct sigaction ign, opipe;
 	char line[PAM_MAX_MSG_SIZE], buf[512];
@@ -231,6 +246,10 @@ run_helper(pam_handle_t *pamh, const char *mode, const char *user,
 			}
 			if (buf[i] == '\n' || len == sizeof(line) - 1) {
 				line[len] = '\0';
+				if (shown != NULL && strncmp(line,
+				    RECOVERY_LINE, strlen(RECOVERY_LINE)) == 0)
+					(void)strlcpy(shown, line +
+					    strlen(RECOVERY_LINE), shownsize);
 				(void)pam_info(pamh, "%s", line);
 				len = 0;
 				if (buf[i] == '\n')
@@ -246,6 +265,7 @@ run_helper(pam_handle_t *pamh, const char *mode, const char *user,
 		line[len] = '\0';
 		(void)pam_info(pamh, "%s", line);
 	}
+	explicit_bzero(line, sizeof(line));
 	while ((r = waitpid(pid, &status, 0)) == -1 && errno == EINTR)
 		;
 	(void)sigaction(SIGPIPE, &opipe, NULL);
@@ -278,7 +298,7 @@ open_key(pam_handle_t *pamh, const char *user, const char *password,
 	int r;
 
 	r = run_helper(pamh, "key", user, password, strlen(password), key,
-	    size);
+	    size, NULL, 0);
 	if (r == HELPER_OK) {
 		key[strcspn(key, "\n")] = '\0';
 		if (strlen(key) == KEY_CHARS)
@@ -336,6 +356,69 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags __unused,
 	return (PAM_IGNORE);
 }
 
+/*
+ * A recovery key's symbols, as people type it: in upper case, without
+ * dashes and spaces, with O read as 0 and I or L as 1.
+ */
+static void
+recovery_symbols(const char *s, char *out, size_t outsize)
+{
+	size_t n;
+	int c;
+
+	for (n = 0; *s != '\0' && n < outsize - 1; s++) {
+		c = toupper((unsigned char)*s);
+		if (c == '-' || c == ' ' || c == '\t')
+			continue;
+		if (c == 'O')
+			c = '0';
+		else if (c == 'I' || c == 'L')
+			c = '1';
+		out[n++] = (char)c;
+	}
+	out[n] = '\0';
+}
+
+/*
+ * Ask for the end of the recovery key just shown, to check it was
+ * written down.  Without an answer, or after three wrong ones, say how
+ * to make another, and go on: sign-in mustn't stop here.
+ */
+static void
+check_written_down(pam_handle_t *pamh, const char *user, const char *shown)
+{
+	char want[RECOVERY_SIZE], got[RECOVERY_SIZE], *resp;
+	size_t len;
+	int i, right;
+
+	recovery_symbols(shown, want, sizeof(want));
+	len = strlen(want);
+	right = 0;
+	for (i = 0; i < TYPE_BACK_TRIES && len >= TYPE_BACK_CHARS; i++) {
+		resp = NULL;
+		if (pam_prompt(pamh, PAM_PROMPT_ECHO_ON, &resp, "%s",
+		    TYPE_BACK_PROMPT) != PAM_SUCCESS || resp == NULL)
+			break;
+		recovery_symbols(resp, got, sizeof(got));
+		explicit_bzero(resp, strlen(resp));
+		free(resp);
+		if (strcmp(got, want + len - TYPE_BACK_CHARS) == 0) {
+			right = 1;
+			break;
+		}
+		if (i < TYPE_BACK_TRIES - 1)
+			(void)pam_info(pamh, "That isn't how it ends. Here it "
+			    "is again; check what you wrote:\n\n  %s\n", shown);
+	}
+	if (right)
+		(void)pam_info(pamh, "That's right.");
+	else
+		(void)pam_info(pamh, "Make a new recovery key once you can "
+		    "write it down: ut encryption new-recovery-key %s", user);
+	explicit_bzero(want, sizeof(want));
+	explicit_bzero(got, sizeof(got));
+}
+
 PAM_EXTERN int
 pam_sm_setcred(pam_handle_t *pamh __unused, int flags __unused,
     int argc __unused, const char *argv[] __unused)
@@ -347,7 +430,7 @@ PAM_EXTERN int
 pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
     int argc __unused, const char *argv[] __unused)
 {
-	char key[KEY_CHARS + 2], *resp;
+	char key[KEY_CHARS + 2], shown[RECOVERY_SIZE], *resp;
 	const void *password;
 	const char *user;
 
@@ -361,12 +444,18 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
 		 * person must know not to turn off the computer, and the
 		 * recovery key is shown only now.
 		 */
+		shown[0] = '\0';
 		if (run_helper(pamh, "sign-in", user, password,
-		    strlen(password), NULL, 0) == HELPER_SHOWN_KEY &&
-		    pam_prompt(pamh, PAM_PROMPT_ECHO_ON, &resp,
-		    "Press Return once you have written it down. ") ==
-		    PAM_SUCCESS)
-			free(resp);
+		    strlen(password), NULL, 0, shown, sizeof(shown)) ==
+		    HELPER_SHOWN_KEY) {
+			if (shown[0] != '\0')
+				check_written_down(pamh, user, shown);
+			else if (pam_prompt(pamh, PAM_PROMPT_ECHO_ON, &resp,
+			    "Press Return once you have written it down. ") ==
+			    PAM_SUCCESS)
+				free(resp);
+		}
+		explicit_bzero(shown, sizeof(shown));
 		if (has_file(pamh, "keys", DEFAULT_KEYS, user) &&
 		    open_key(pamh, user, password, key, sizeof(key)) ==
 		    HELPER_OK)
@@ -390,9 +479,12 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
 		 * as with an SSH key, or it was asked for in another process
 		 * than this one, as sshd's keyboard-interactive does.
 		 * pam_zfs_key has nothing to unlock the home folder with.
+		 * /etc/profile.d/ut-home.sh asks for the password, if the
+		 * shell reads it.
 		 */
 		(void)pam_info(pamh, "Your home folder is locked. Unlock it "
 		    "with: ut encryption unlock %s", user);
+		(void)pam_putenv(pamh, "UT_HOME_LOCKED=1");
 	}
 	(void)pam_set_data(pamh, KEY_OPENED_DATA, NULL, NULL);
 	return (PAM_IGNORE);
@@ -465,7 +557,7 @@ pam_sm_chauthtok(pam_handle_t *pamh, int flags,
 	memcpy(input, old, oldlen + 1);
 	memcpy(input + oldlen + 1, new, newlen);
 	r = run_helper(pamh, "rekey", user, input, oldlen + 1 + newlen, key,
-	    sizeof(key));
+	    sizeof(key), NULL, 0);
 	explicit_bzero(input, oldlen + 1 + newlen);
 	free(input);
 	explicit_bzero(key, sizeof(key));

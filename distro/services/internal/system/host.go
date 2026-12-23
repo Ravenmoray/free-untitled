@@ -47,6 +47,11 @@ type Host struct {
 	HomeKeys string
 	// Region locates the time zone, keyboard and setup settings.
 	Region regionPaths
+	// DumpKey is the public key crash dumps are encrypted to, when
+	// they're on.
+	DumpKey string
+	// SSHKeysDir holds each account's SSH keys.
+	SSHKeysDir string
 }
 
 // NewHost returns the running system.
@@ -67,6 +72,8 @@ func NewHost() *Host {
 		HomeRequests:   "/var/db/utd/encrypt-at-sign-in",
 		HomeKeys:       "/home/.keys",
 		Region:         defaultRegionPaths(),
+		DumpKey:        "/etc/dumpon/public-key.pem",
+		SSHKeysDir:     "/etc/ssh/keys",
 	}
 }
 
@@ -110,8 +117,9 @@ func exitCode(err error) int {
 // sysrcGet, sysrcSet and sysrcUnset edit a variable in a shell-style
 // configuration file such as rc.conf.
 func sysrcGet(file, name string) (string, bool, error) {
-	// sysrc -n prints the value; it exits 1 when the variable is not set
-	// in the file, and -q keeps that quiet.
+	// sysrc -n prints the value; it exits 1 when the variable is set
+	// neither in the file nor in /etc/defaults/rc.conf, and -q keeps
+	// that quiet.
 	out, err := run("sysrc", "-f", file, "-n", "-q", "--", name)
 	if err != nil {
 		if exitCode(err) == 1 {
