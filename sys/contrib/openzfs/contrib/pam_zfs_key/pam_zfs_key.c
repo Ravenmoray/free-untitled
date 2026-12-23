@@ -209,6 +209,26 @@ pw_get(pam_handle_t *pamh, int tok, const char *var_name)
 	return (NULL);
 }
 
+/*
+ * The password for the session step: kept at authentication, or handed
+ * on by an earlier session module.  NULL, quietly, when there's none,
+ * such as when signing in over SSH with a key.
+ */
+static const pw_password_t *
+pw_get_session(pam_handle_t *pamh)
+{
+	const pw_password_t *authtok = NULL;
+	const void *item = NULL;
+
+	if (pam_get_data(pamh, PASSWORD_VAR_NAME,
+	    (const void **)(&authtok)) == PAM_SUCCESS && authtok != NULL)
+		return (authtok);
+	if (pam_get_item(pamh, PAM_AUTHTOK, &item) != PAM_SUCCESS ||
+	    item == NULL)
+		return (NULL);
+	return (pw_fetch_lazy(pamh, PAM_AUTHTOK, PASSWORD_VAR_NAME));
+}
+
 static int
 pw_clear(pam_handle_t *pamh, const char *var_name)
 {
@@ -1050,11 +1070,13 @@ pam_sm_open_session(pam_handle_t *pamh, int flags,
 		return (PAM_SUCCESS);
 	}
 
+	/*
+	 * Every session is counted, so that the last one to end locks the
+	 * home folder, but one without the password, such as over SSH with
+	 * a key, leaves it locked: a later one with the password unlocks it
+	 * then, rather than only the first.
+	 */
 	int counter = zfs_key_config_modify_session_counter(pamh, &config, 1);
-	if (counter != 1) {
-		zfs_key_config_free(&config);
-		return (PAM_SUCCESS);
-	}
 
 	if (pam_zfs_init(pamh) != 0) {
 		zfs_key_config_free(&config);
@@ -1066,19 +1088,21 @@ pam_sm_open_session(pam_handle_t *pamh, int flags,
 		zfs_key_config_free(&config);
 		return (PAM_SERVICE_ERR);
 	}
-	if (!is_encrypted_home(dataset)) {
+	if (!is_encrypted_home(dataset) ||
+	    (counter != 1 && is_key_loaded(pamh, dataset) == 1)) {
 		free(dataset);
 		pam_zfs_free();
 		zfs_key_config_free(&config);
 		return (PAM_SUCCESS);
 	}
-	const pw_password_t *token = pw_get(pamh,
-	    PAM_AUTHTOK, PASSWORD_VAR_NAME);
+	const pw_password_t *token = pw_get_session(pamh);
 	if (token == NULL) {
+		pam_syslog(pamh, LOG_INFO, "no password: %s stays locked",
+		    dataset);
 		free(dataset);
 		pam_zfs_free();
 		zfs_key_config_free(&config);
-		return (PAM_SESSION_ERR);
+		return (PAM_SUCCESS);
 	}
 	if (decrypt_mount(pamh, &config, dataset,
 	    token->value, B_FALSE) == -1) {
@@ -1135,7 +1159,9 @@ pam_sm_close_session(pam_handle_t *pamh, int flags,
 			zfs_key_config_free(&config);
 			return (PAM_SESSION_ERR);
 		}
-		if (!is_encrypted_home(dataset)) {
+		/* Nothing to lock if no session unlocked it. */
+		if (!is_encrypted_home(dataset) ||
+		    is_key_loaded(pamh, dataset) != 1) {
 			free(dataset);
 			pam_zfs_free();
 			zfs_key_config_free(&config);
