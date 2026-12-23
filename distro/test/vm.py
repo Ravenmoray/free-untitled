@@ -16,6 +16,9 @@ Options:
   --keep         run on IMAGE itself rather than on an overlay
   --work DIR     where the overlay and other run files go
                  (default: LOG's directory)
+  --display WxH  give the VM a screen of W by H pixels, a USB keyboard
+                 and tablet, for the @screenshot, @click and @key steps
+  --memory MB    the VM's memory (default: 4096)
 
 Script lines:
   COMMAND             run a shell command as the signed-in user
@@ -24,16 +27,24 @@ Script lines:
   [timeout=S] ...     wait up to S seconds (default 600); the two can
                       be combined: [exit=2 timeout=60] COMMAND
   @login USER [PW]    sign out, and sign in at the console as USER
+  @signin USER [PW]   sign in at the login prompt the console shows
+  @logout             sign out, and leave the console to what follows
+  @expect REGEX       wait for the console to show REGEX ([timeout=S])
+  @send TEXT          type TEXT and Return; @send alone, just Return
   @passwd OLD|NEW     change the password with passwd(1)
   @reboot             restart, and sign in as root again
   @match REGEX        the last step's output should match REGEX
   @nomatch REGEX      ... and should not
+  @sleep SECS         wait, reading the console
+  @screenshot FILE    save the screen as a PNG (with --display)
+  @click X Y [BTN]    click at X,Y on the screen (left, right or middle)
+  @key KEYS           press keys together, as QEMU names them: ctrl-alt-t
   # text              a comment, printed as a heading
 
 The images have no root password; they are for testing.  Under GitHub
 Actions, a failure is also reported as an annotation on the script line.
 """
-import os, platform, re, shutil, socket, subprocess, sys, time
+import json, os, platform, re, shutil, socket, subprocess, sys, time
 
 argv = sys.argv[1:]
 
@@ -65,6 +76,8 @@ keep = flag("--keep")
 flag("--nodefaults")    # always on now; accepted for old scripts
 script_path = take("--script")
 work = take("--work")
+display = take("--display")
+memory = take("--memory", "4096")
 if len(argv) != 2 or any(a.startswith("--") for a in argv):
     sys.exit(__doc__.strip())
 image, log = argv
@@ -74,6 +87,7 @@ os.makedirs(work, exist_ok=True)
 # Each run gets its own files, named after its log, so runs can overlap.
 tag = os.path.splitext(os.path.basename(log))[0]
 sock = os.path.join(work, f"serial-{tag}.sock")
+qmp_sock = os.path.join(work, f"qmp-{tag}.sock")
 
 # An image can be a qcow2 overlay left by an earlier run, to carry on from it.
 base_fmt = "qcow2" if image.endswith(".qcow2") else "raw"
@@ -97,9 +111,18 @@ accel = ["-accel", "kvm", "-cpu", "host"] if kvm else ["-accel", "tcg"]
 
 # -nodefaults leaves out QEMU's default devices, among them an empty IDE
 # CD-ROM whose probe can stall the root mount after a warm reset.
-common = ["-nodefaults", "-m", "4096", "-smp", "4",
+common = ["-nodefaults", "-m", memory, "-smp", "4",
           "-display", "none", "-monitor", "none",
           "-serial", f"unix:{sock},server=on,wait=on"]
+if display:
+    # A screen the firmware and the loader can use, at the size asked
+    # for, and absolute pointing so that a click lands where it's aimed.
+    width, height = (int(n) for n in display.lower().split("x"))
+    screen = "virtio-gpu-pci" if arm64 else "VGA"
+    common += ["-device", f"{screen},xres={width},yres={height}",
+               "-device", "qemu-xhci", "-device", "usb-kbd",
+               "-device", "usb-tablet",
+               "-qmp", f"unix:{qmp_sock},server=on,wait=off"]
 if arm64:
     code = os.environ.get("AAVMF_CODE", "/usr/share/AAVMF/AAVMF_CODE.fd")
     vars_in = os.environ.get("AAVMF_VARS", "/usr/share/AAVMF/AAVMF_VARS.fd")
@@ -128,9 +151,11 @@ else:
 
 def start():
     """Start QEMU on the disk and connect to its serial console."""
-    global qemu, s
-    if os.path.exists(sock):
-        os.unlink(sock)
+    global qemu, s, qmp
+    qmp = None
+    for old in (sock, qmp_sock):
+        if os.path.exists(old):
+            os.unlink(old)
     qemu = subprocess.Popen(args)
     for _ in range(100):
         if os.path.exists(sock):
@@ -143,6 +168,27 @@ def start():
 
 class Failed(Exception):
     pass
+
+
+def monitor(command, **arguments):
+    """Run a QMP command, connecting to QEMU's monitor the first time."""
+    global qmp
+    if not display:
+        raise Failed("screen steps need --display")
+    if qmp is None:
+        conn = socket.socket(socket.AF_UNIX)
+        conn.connect(qmp_sock)
+        qmp = conn.makefile("rw")
+        json.loads(qmp.readline())          # the greeting
+        monitor("qmp_capabilities")
+    qmp.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+    qmp.flush()
+    while True:
+        reply = json.loads(qmp.readline())
+        if "error" in reply:
+            raise Failed(f"QEMU refused {command}: {reply['error'].get('desc')}")
+        if "return" in reply:                # anything else is an event
+            return reply["return"]
 
 
 def annotate(lineno, message):
@@ -259,12 +305,56 @@ try:
                                  f"was:\n{last}")
             continue
         steps += 1
-        if cmd.startswith("@login "):
-            # Sign out, then sign in at the console as someone else,
-            # so PAM runs as it would for a person.
-            user, _, password = cmd[len("@login "):].partition(" ")
+        if cmd.startswith("@sleep "):
+            try:
+                expect(r"(?!)", float(cmd.split()[1]))
+            except TimeoutError:
+                pass
+            continue
+        if cmd.startswith("@screenshot "):
+            path = os.path.abspath(cmd.split(None, 1)[1])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            monitor("screendump", filename=path, format="png")
+            print(f"[screenshot: {path}]", flush=True)
+            continue
+        if cmd.startswith("@click "):
+            x, y, *button = cmd.split()[1:]
+            monitor("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": int(x) * 32767 // (width - 1)}},
+                {"type": "abs", "data": {"axis": "y", "value": int(y) * 32767 // (height - 1)}}])
+            for down in (True, False):
+                time.sleep(0.1)
+                monitor("input-send-event", events=[{"type": "btn", "data": {
+                    "down": down, "button": button[0] if button else "left"}}])
+            continue
+        if cmd.startswith("@key "):
+            monitor("send-key", keys=[{"type": "qcode", "data": k}
+                                      for k in cmd.split()[1].split("-")])
+            continue
+        if cmd == "@logout":
             send("exit\r")
-            expect(r"login: ", 120)
+            last = ""
+            continue
+        if cmd.startswith("@expect "):
+            pattern = cmd[len("@expect "):]
+            before, (seen,) = expect("(" + pattern + ")", timeout)
+            shown = (before + seen).replace("\r", "")
+            for l in shown.split("\n"):
+                print("  | " + l)
+            print(flush=True)
+            last = shown
+            continue
+        if cmd == "@send" or cmd.startswith("@send "):
+            send(cmd[len("@send "):] + "\r")
+            continue
+        if cmd.startswith(("@login ", "@signin ")):
+            # Sign in at the console, signing out first for @login, so
+            # PAM runs as it would for a person.
+            directive, _, rest = cmd.partition(" ")
+            user, _, password = rest.partition(" ")
+            if directive == "@login":
+                send("exit\r")
+            expect(r"login: ", 120 if directive == "@login" else timeout)
             shown = login(user, password or None)
             print(f"[signed in as {user}]", flush=True)
             # What signing in printed, less the message of the day.

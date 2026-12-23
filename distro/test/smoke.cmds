@@ -81,6 +81,60 @@ ut user delete bea --remove-home --confirm
 ls -A /home/.keys
 @nomatch \S
 
+# The setup assistant runs at the console until the computer is set up
+ut setup status
+@match ^The computer is set up\.$
+ut setup restart
+@logout
+@expect Keyboard layout \(a number or a name\) \[English \(US\)\]: 
+@send gb
+@expect Time zone \(type a place or country to look for it\) \[UTC\]: 
+@send oslo
+@expect Use Europe/Oslo \(Norway\)\? \[Y/n\] 
+@send
+@expect Your full name: 
+@send Grace Hopper
+@expect Account name \[grace\]: 
+@send
+@expect Password: 
+@send grace password 1
+@expect Type it again: 
+@send grace password 1
+@expect Encrypt your home folder\? \[Y/n\] 
+@send
+[timeout=900] @expect then press\s+Return\. 
+@match recovery key: [0-9A-Z]{4}(-[0-9A-Z]{4}){5}
+@send
+@expect Computer name \[untitled\]: 
+@send smoke-setup
+@expect Turn on remote sign-in\? \[y/N\] 
+@send
+@expect Check for updates now\? \[Y/n\] 
+@send n
+@expect Sign in as grace\.
+@match ^The computer is set up\.$
+@signin grace grace password 1
+id -Gn
+@match \bwheel\b
+zfs get -H -o value keystatus,mounted zroot/home/grace
+@match ^available$
+@match ^yes$
+ut system info
+@match ^Host name: smoke-setup$
+@match ^Time zone: Europe/Oslo$
+@match ^Keyboard:  English \(UK\)$
+@login root
+readlink /etc/localtime
+@match /usr/share/zoneinfo/Europe/Oslo$
+sysrc -n keymap
+@match ^uk\.kbd$
+ut setup status
+@match ^The computer is set up\.$
+ut history
+@match Changed the keyboard layout to English \(UK\)
+@match Created the account grace as an administrator
+@match The computer is set up
+
 # No password or recovery key is in a log or in history
 [exit=1] grep -E 'password [0-9]' /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl
 [exit=1] grep -F -f /root/ada.rk /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl

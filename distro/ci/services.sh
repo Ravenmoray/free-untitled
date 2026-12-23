@@ -41,7 +41,7 @@ done
 cd "$SRCDIR"
 "$STEP" "Shell syntax" "$LOGDIR/sh.log" sh -c '
 	for f in distro/*.sh distro/ci/*.sh distro/services/build.sh \
-	    distro/services/rc.d/utd; do
+	    distro/services/rc.d/utd distro/services/libexec/ut-console; do
 		sh -n "$f" || exit 1
 	done'
 "$STEP" "Python syntax" "$LOGDIR/python.log" \

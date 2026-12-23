@@ -45,6 +45,8 @@ type Host struct {
 	// after its account.  It's beside the home folders, on their file
 	// system, so it goes with them and not with a version of the system.
 	HomeKeys string
+	// Region locates the time zone, keyboard and setup settings.
+	Region regionPaths
 }
 
 // NewHost returns the running system.
@@ -64,6 +66,7 @@ func NewHost() *Host {
 		RCDirs:         []string{"/etc/rc.d", "/usr/local/etc/rc.d"},
 		HomeRequests:   "/var/db/utd/encrypt-at-sign-in",
 		HomeKeys:       "/home/.keys",
+		Region:         defaultRegionPaths(),
 	}
 }
 

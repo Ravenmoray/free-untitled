@@ -49,6 +49,7 @@ type System interface {
 	Homes
 	Network
 	Updates
+	Region
 }
 
 // Users is the part of System that manages login accounts.

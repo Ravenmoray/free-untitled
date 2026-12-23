@@ -1,0 +1,39 @@
+#!/bin/sh
+#
+# The console's sign-in.  getty(8) runs this in place of login(1), from
+# the ut.Pc and ut.3wire entries in /etc/gettytab: until the computer is
+# set up it runs the setup assistant, as root, and after that the usual
+# sign-in prompt.
+#
+# Those entries sign in automatically (al=root), so getty runs this as
+# "login -fp root".  Its arguments are ignored and never passed on.
+#
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+# This script can't be interrupted, so it never leaves a shell; the
+# assistant can, which starts it again.
+trap '' INT QUIT TSTP
+
+DONE=/var/db/utd/setup-done
+
+while [ ! -e "$DONE" ]; do
+	# Without the system services there's no assistant, so fall back to
+	# the sign-in prompt rather than leave the console unusable.
+	if ! ut setup status > /dev/null 2>&1; then
+		echo "The system services aren't running, so the setup assistant can't start."
+		break
+	fi
+	echo
+	if (trap - INT QUIT; exec ut setup); then
+		break
+	fi
+	# Interrupted at a password, the terminal wouldn't show typing.
+	stty sane 2>/dev/null
+	[ -e "$DONE" ] && break
+	echo
+	printf 'Press Return to start the setup assistant again. '
+	read -r _ || exit 0
+done
+trap - INT QUIT TSTP
+exec /usr/bin/login -p

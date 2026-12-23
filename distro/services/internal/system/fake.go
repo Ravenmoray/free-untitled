@@ -23,6 +23,7 @@ type Fake struct {
 	enc       *Encryption
 	fsHomes   map[string]*fakeHome // account name -> its home folder's file system
 	signedIn  map[string]bool
+	region    fakeRegion
 	requests  map[string]int // account name -> user ID, to encrypt at sign-in
 	homeUsed  int64
 	homeFree  int64

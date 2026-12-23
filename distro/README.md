@@ -119,7 +119,8 @@ changed:
   undone.  It checks that an encrypted home folder opens at sign-in, is
   locked again with the new password after passwd, and gets a new
   password with its recovery key.  It encrypts a home folder at sign-in,
-  and checks that no password or recovery key gets into a log.
+  runs the setup assistant at the console, and checks that no password
+  or recovery key gets into a log.
 
 A push keeps its compressed images for two weeks, as `image-amd64` and
 `image-arm64` on the run's page; unpack one with `zstd -d --sparse`.  A
@@ -189,7 +190,12 @@ way, or rebase `distro/main` onto it.
    their licences) against building a new shell.
 6. **Installer and first run** — a graphical installer and a first-run
    assistant (language, keyboard, user account, network) instead of
-   bsdinstall's text screens.
+   bsdinstall's text screens.  *(Started: the first-run assistant runs
+   at the console until the computer is set up, asking for the
+   keyboard, Wi-Fi, time zone, first account, encryption, name, remote
+   sign-in and updates.  The services describe its steps, so the
+   desktop's assistant will ask the same questions.  Tested in the test
+   image by the smoke test.)*
 7. **Updates** — our own pkgbase repository for the base system and a
    package repository for desktop components, with one-click updates.
 8. **Security posture** — a part of `utd` that keeps an inventory of

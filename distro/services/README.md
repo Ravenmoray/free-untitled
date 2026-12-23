@@ -40,14 +40,15 @@ salted hash so undo can tell whether the password changed since.
 
 | Area | Commands |
 |---|---|
-| system | `info`, `rename` |
+| system | `info`, `rename`, `timezones`, `set-timezone`, `keyboards`, `set-keyboard` |
 | service | `list`, `status`, `enable`, `disable`, `start`, `stop` |
 | snapshot | `list`, `create`, `delete` |
-| user | `list`, `show`, `add`, `delete`, `set-password`, `grant-admin`, `revoke-admin`, `set-full-name`, `set-shell` |
+| user | `list`, `show`, `add`, `delete`, `set-password`, `grant-admin`, `revoke-admin`, `set-full-name`, `set-shell`, `suggest-name` |
 | network | `list`, `show`, `use-dhcp`, `set-address`, `set-dns`, `use-automatic-dns` |
 | wifi | `status`, `scan`, `known`, `join`, `forget`, `on`, `off` |
 | update | `check`, `install`, `versions`, `use`, `remove` |
 | encryption | `status`, `on`, `off`, `unlock`, `lock`, `recover`, `new-recovery-key` |
+| setup | `status`, `steps`, `finish`, `restart`; and `ut setup`, the assistant |
 | (built in) | `history`, `undo` |
 
 Startup tasks, such as netif, run once when the computer starts and
@@ -288,6 +289,36 @@ moves anything inside the mount point onto the new file system, login
 included, so the folder stayed busy at sign-out and wasn't locked.  A
 `.hushlogin` in an encrypted home folder can't be seen before it's
 unlocked, so it doesn't quiet sign-in.
+
+### Setup assistant
+
+A new computer asks a few questions before anyone signs in: keyboard,
+Wi-Fi (when there is Wi-Fi hardware), time zone, the first account,
+encrypting its home folder, the computer's name, remote sign-in and
+updates.  `ut setup` asks them at the console, and the desktop's
+assistant will ask the same ones.
+
+- **The steps are data, from the services.**  `setup steps` lists each
+  step's title, explanation, the command it runs and the questions that
+  fill in its arguments, with defaults from the computer as it is.  The
+  assistant only asks and runs; it knows no steps itself.  So the
+  console, the desktop and the AI agent ask the same questions and make
+  the same changes, which are ordinary commands: each one is in the
+  history and can be undone.
+- **The console runs it until the computer is set up.**  getty runs
+  `ut-console` in place of login(1) on the console (the `ut.Pc` and
+  `ut.3wire` entries in gettytab).  Until `setup finish` has run, it
+  starts the assistant, as root; after that, the usual sign-in prompt.
+  If the services aren't running it shows the sign-in prompt, so the
+  console is never left unusable.
+- **Finishing needs an administrator**, so someone can sign in and
+  change settings.  `setup restart` brings the assistant back.
+- **Answers carry from step to step in memory only.**  The encryption
+  step uses the password the account step asked for, so it isn't typed
+  again, and it's never written down anywhere.
+- **Test images start set up**, since tests sign in as root;
+  `mkimage.sh -c` marks them so.  The smoke test runs the assistant at
+  the console after `ut setup restart`.
 
 ## How a change works
 

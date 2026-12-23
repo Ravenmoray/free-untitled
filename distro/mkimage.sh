@@ -112,6 +112,27 @@ if command -v go >/dev/null 2>&1; then
 	metalog_add usr/local/bin/ut 0555
 	metalog_add usr/local/libexec/ut-home 0555
 	metalog_add usr/local/etc/rc.d/utd 0555
+	# The console's sign-in runs the setup assistant until the computer
+	# is set up; see ut-console.
+	cp "$SRCDIR/distro/services/libexec/ut-console" \
+	    "$ROOT/usr/local/libexec/ut-console"
+	metalog_add usr/local/libexec/ut-console 0555
+	printf '%s\n' '' '#' \
+	    "# $DISTRO_NAME: the console's sign-in, which runs the setup assistant" \
+	    '# until the computer is set up.  See /usr/local/libexec/ut-console.' \
+	    '#' \
+	    'ut.Pc|Pc console with the setup assistant:\' \
+	    '	:al=root:lo=/usr/local/libexec/ut-console:tc=Pc:' \
+	    'ut.3wire|3-wire serial console with the setup assistant:\' \
+	    '	:al=root:lo=/usr/local/libexec/ut-console:tc=3wire:' \
+	    >> "$ROOT/etc/gettytab"
+	sed -e 's|^\(ttyv0[[:space:]]*"/usr/libexec/getty \)Pc"|\1ut.Pc"|' \
+	    -e 's|^\(ttyu0[[:space:]]*"/usr/libexec/getty \)3wire"|\1ut.3wire"|' \
+	    "$ROOT/etc/ttys" > "$WORK/ttys"
+	grep -q '^ttyv0.*getty ut\.Pc"' "$WORK/ttys" &&
+	    grep -q '^ttyu0.*getty ut\.3wire"' "$WORK/ttys" ||
+	    { echo "mkimage.sh: /etc/ttys isn't as expected" >&2; exit 1; }
+	cat "$WORK/ttys" > "$ROOT/etc/ttys"
 	SERVICES=yes
 else
 	echo ">>> Go isn't installed, so the image won't include the system services"
@@ -150,6 +171,14 @@ if [ -n "$SERIAL" ]; then
 	# reported as an error at every menu redraw.
 	echo "-Dh" > "$ROOT/boot.config"
 	metalog_add boot.config
+	# Tests sign in as root at the console, so test images start out set
+	# up; a test that wants the setup assistant runs 'ut setup restart'.
+	if [ -n "$SERVICES" ]; then
+		mkdir -p "$ROOT/var/db/utd"
+		echo "Set up for testing by mkimage.sh -c" > "$ROOT/var/db/utd/setup-done"
+		metalog_add var/db/utd 0750
+		metalog_add var/db/utd/setup-done
+	fi
 fi
 # growfs(7) only runs on the first boot.
 : > "$ROOT/firstboot"

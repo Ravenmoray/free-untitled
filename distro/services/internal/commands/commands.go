@@ -26,6 +26,9 @@ func All(sys system.System) []*core.Command {
 	out = append(out, wifiCommands(sys)...)
 	out = append(out, updateCommands(sys)...)
 	out = append(out, encryptionCommands(sys)...)
+	out = append(out, regionCommands(sys)...)
+	out = append(out, suggestNameCommand(sys))
+	out = append(out, setupCommands(sys)...)
 	return out
 }
 
@@ -56,9 +59,20 @@ func systemCommands(sys system.System) []*core.Command {
 				if err != nil {
 					return nil, err
 				}
-				text := fmt.Sprintf("%s\nFreeBSD:   %s (kernel %s, %s)\nHost name: %s\nUp:        %s",
+				zone, err := sys.TimeZone()
+				if err != nil {
+					return nil, err
+				}
+				if zone == "" {
+					zone = "UTC"
+				}
+				kb, err := sys.Keyboard()
+				if err != nil {
+					return nil, err
+				}
+				text := fmt.Sprintf("%s\nFreeBSD:   %s (kernel %s, %s)\nHost name: %s\nUp:        %s\nTime zone: %s\nKeyboard:  %s",
 					info.Name, info.FreeBSDVersion, info.Kernel, info.Machine,
-					info.Hostname, info.Uptime)
+					info.Hostname, info.Uptime, zone, keyboardName(kb))
 				// Systems not on ZFS boot environments just don't say.
 				if envs, err := sys.BootEnvs(); err == nil {
 					running, next := pendingVersion(envs)
@@ -69,7 +83,11 @@ func systemCommands(sys system.System) []*core.Command {
 						text += fmt.Sprintf("\nRestart to start %s.", next)
 					}
 				}
-				return &core.Result{Text: text, Data: info}, nil
+				return &core.Result{Text: text, Data: struct {
+					system.Info
+					TimeZone string `json:"time_zone"`
+					Keyboard string `json:"keyboard"`
+				}{info, zone, kb}}, nil
 			},
 		},
 		{

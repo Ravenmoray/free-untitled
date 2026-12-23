@@ -75,6 +75,9 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	if words[0] == "watch" {
 		return watch(c, stdout, stderr, words[1:], opts.JSON)
 	}
+	if len(words) == 1 && words[0] == "setup" && !opts.Help {
+		return runSetup(c, specs, stdout)
+	}
 
 	spec, rest, ok := cli.Match(specs, words)
 	if !ok {
@@ -240,7 +243,8 @@ func help(stdout, stderr io.Writer, specs []registry.Spec, topic []string, asJSO
 	}
 	if len(topic) == 0 {
 		fmt.Fprint(stdout, cli.Overview(name, specs, ""))
-		fmt.Fprintf(stdout, "\nAlso: %s watch [AREA]   Show changes as they happen\n", name)
+		fmt.Fprintf(stdout, "\nAlso: %s setup          Run the setup assistant\n", name)
+		fmt.Fprintf(stdout, "      %s watch [AREA]   Show changes as they happen\n", name)
 		return exitOK
 	}
 	if spec, rest, ok := cli.Match(specs, topic); ok && len(rest) == 0 {

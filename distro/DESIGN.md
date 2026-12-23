@@ -224,9 +224,31 @@ ut security keys                # the key and certificate registry
 ut security rotate KEY          # security-sensitive: prepare, then confirm
 ```
 
+## First run
+
+A new computer asks its questions before anyone signs in, as a Mac's
+setup assistant does: keyboard, Wi-Fi, time zone, the first account,
+encryption, the computer's name, remote sign-in and updates.
+
+- **The steps come from the services, as data.**  `setup steps` gives
+  each step's words, the command it runs and the questions that fill
+  in its arguments.  The console's assistant (`ut setup`) and the
+  desktop's only present them, so the two can't drift apart, and the
+  agent or a script can set a computer up with the same commands.
+- **The console** runs the assistant in place of the sign-in prompt
+  until `setup finish`, which needs an administrator account.
+- **The desktop** (next): while the computer isn't set up, the sign-in
+  screen starts the graphical assistant in place of the greeter.
+
 ## Open questions
 
 - **Names** for the distribution and the CLI.
+- **Who approves the desktop's setup assistant.**  It runs before there's
+  an account, as the sign-in screen's own user, which may change
+  nothing.  Proposal: until `setup finish`, utd lets that user run the
+  commands `setup steps` names, and nothing else, as the console's
+  assistant runs as root.  A computer someone else can reach before it's
+  set up is no worse off than with the console's assistant.
 - **Service API transport.** Proposal: JSON over a UNIX socket, described
   by the command registry, with a D-Bus bridge for desktop apps that
   expect D-Bus.
