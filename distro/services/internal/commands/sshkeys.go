@@ -15,6 +15,39 @@ import (
 // Absent when there are none.
 const KindSSHKeys = "ssh-keys"
 
+// KindSSHHomeFile is the file in an account's home folder that sshd also
+// reads keys from: its path, or Absent when sshd reads none there.
+const KindSSHHomeFile = "ssh-home-file"
+
+type sshHomeFileHandler struct{ sys system.System }
+
+func (h sshHomeFileHandler) Read(name string) (effect.State, error) {
+	path, err := h.sys.SSHHomeFile(name)
+	if err != nil || path == "" {
+		return effect.Absent, err
+	}
+	return effect.Is(path), nil
+}
+
+func (h sshHomeFileHandler) Apply(name string, to effect.State) error {
+	if !to.Present {
+		return h.sys.SetSSHHomeFile(name, "")
+	}
+	return h.sys.SetSSHHomeFile(name, to.Value)
+}
+
+func (sshHomeFileHandler) Describe(name string, from, to effect.State) string {
+	if !to.Present {
+		return "Stop reading SSH keys from " + from.Value
+	}
+	return "Also read " + name + "'s SSH keys from " + to.Value
+}
+
+func (sshHomeFileHandler) CanRestore(from, to effect.State) bool { return true }
+
+// homeKeysFile is the authorized_keys file in a person's home folder.
+func homeKeysFile(u system.User) string { return u.Home + "/.ssh/authorized_keys" }
+
 type sshKeysHandler struct{ sys system.System }
 
 func (h sshKeysHandler) Read(name string) (effect.State, error) {
@@ -109,7 +142,7 @@ func keyLines(keys []system.SSHKey) effect.State {
 }
 
 const sshKeysHelp = "Keys are kept in /etc/ssh/keys, outside home folders, so signing in with one works while an encrypted home folder is locked; " +
-	"~/.ssh/authorized_keys isn't read."
+	"~/.ssh/authorized_keys isn't read, unless turned on with 'ut ssh-keys allow-home-file'."
 
 func sshKeyCommands(sys system.System) []*core.Command {
 	return []*core.Command{
@@ -132,16 +165,34 @@ func sshKeyCommands(sys system.System) []*core.Command {
 				if keys == nil {
 					keys = []system.SSHKey{}
 				}
-				if len(keys) == 0 {
-					return &core.Result{Text: fmt.Sprintf("No SSH keys can sign in as %s. Add one with: %s ssh-keys add %s ~/.ssh/id_ed25519.pub",
-						name, core.CLIName, name), Data: keys}, nil
+				homeFile, err := sys.SSHHomeFile(name)
+				if err != nil {
+					return nil, err
+				}
+				type out struct {
+					Keys []system.SSHKey `json:"keys"`
+					// HomeFile is the file in the home folder sshd
+					// also reads keys from, if it does.
+					HomeFile string `json:"home_file,omitempty"`
 				}
 				var b strings.Builder
-				fmt.Fprintf(&b, "These keys can sign in as %s over SSH:\n", name)
-				for _, k := range keys {
-					fmt.Fprintf(&b, "  %s  %s  %s\n", k.Fingerprint, k.Type, k.Comment)
+				if len(keys) == 0 && homeFile == "" {
+					fmt.Fprintf(&b, "No SSH keys can sign in as %s. Add one with: %s ssh-keys add %s ~/.ssh/id_ed25519.pub\n",
+						name, core.CLIName, name)
+				} else if len(keys) > 0 {
+					fmt.Fprintf(&b, "These keys can sign in as %s over SSH:\n", name)
+					for _, k := range keys {
+						fmt.Fprintf(&b, "  %s  %s  %s\n", k.Fingerprint, k.Type, k.Comment)
+					}
 				}
-				return &core.Result{Text: strings.TrimRight(b.String(), "\n"), Data: keys}, nil
+				if homeFile != "" {
+					who := "So can the keys"
+					if len(keys) == 0 {
+						who = "The keys"
+					}
+					fmt.Fprintf(&b, "%s in %s can sign in, while the home folder is unlocked.\n", who, homeFile)
+				}
+				return &core.Result{Text: strings.TrimRight(b.String(), "\n"), Data: out{keys, homeFile}}, nil
 			},
 		},
 		{
@@ -232,6 +283,51 @@ func sshKeyCommands(sys system.System) []*core.Command {
 					Intents: []core.Intent{{Kind: KindSSHKeys, Target: name, To: keyLines(kept)}},
 					Tier:    homeTier(ctx, name),
 					Done:    fmt.Sprintf("Stopped %s signing in as %s over SSH", joinSorted(gone), name),
+				}, nil
+			},
+		},
+		{
+			Spec: registry.Spec{
+				Name:    "ssh-keys allow-home-file",
+				Summary: "Also let the keys in a person's ~/.ssh/authorized_keys sign in, as ssh-copy-id expects",
+				Args:    []registry.Arg{userArg()},
+				Tier:    registry.TierOwn, Changes: true,
+			},
+			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+				name := a.String("name")
+				u, err := personAccount(sys, name)
+				if err != nil {
+					return nil, err
+				}
+				path := homeKeysFile(u)
+				return &core.Plan{
+					Intents: []core.Intent{{Kind: KindSSHHomeFile, Target: name, To: effect.Is(path)}},
+					// Any program of theirs can write that file.
+					Tier: homeTier(ctx, name),
+					Done: fmt.Sprintf("Let the keys in %s sign in as %s over SSH", path, name),
+					Note: fmt.Sprintf("Any program running as %s can add a key to that file, and so a way in, without asking. It's read only while the home folder is unlocked. "+
+						"Turn it off with: %s ssh-keys ignore-home-file %s", name, core.CLIName, name),
+					Unchanged: fmt.Sprintf("The keys in %s can already sign in as %s.", path, name),
+				}, nil
+			},
+		},
+		{
+			Spec: registry.Spec{
+				Name:    "ssh-keys ignore-home-file",
+				Summary: "Stop the keys in a person's ~/.ssh/authorized_keys signing in, as by default",
+				Args:    []registry.Arg{userArg()},
+				Tier:    registry.TierOwn, Changes: true,
+			},
+			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+				name := a.String("name")
+				if _, err := personAccount(sys, name); err != nil {
+					return nil, err
+				}
+				return &core.Plan{
+					Intents:   []core.Intent{{Kind: KindSSHHomeFile, Target: name, To: effect.Absent}},
+					Tier:      homeTier(ctx, name),
+					Done:      fmt.Sprintf("Stopped reading %s's SSH keys from their home folder", name),
+					Unchanged: fmt.Sprintf("%s's home folder isn't read for SSH keys.", name),
 				}, nil
 			},
 		},

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"strings"
+	"time"
 )
 
 // Home folder encryption.  An encrypted home folder is a ZFS file system
@@ -54,6 +55,14 @@ type Homes interface {
 	// password the key opens with.  The old recovery key stops opening
 	// it.
 	NewRecoveryKey(u User, password string, recoveryPublic []byte) error
+	// CheckRecoveryKey records that recoveryKey, typed in in full,
+	// opens an encrypted home folder's key, at the time given.  A wrong
+	// one gives the errors RecoverHome does.
+	CheckRecoveryKey(u User, recoveryKey string, at time.Time) error
+	// SetRecoveryKeyChecked sets when the recovery key was last
+	// checked, or, with the zero time, that it hasn't been, as undoing
+	// a check does.
+	SetRecoveryKeyChecked(u User, at time.Time) error
 	// LockHome unmounts an encrypted home folder and unloads its key.
 	LockHome(u User) error
 	// SetEncryptAtSignIn asks for a home folder to be encrypted when
@@ -84,6 +93,12 @@ type HomeState struct {
 	// RecoveryKey is true when an encrypted home folder's key also opens
 	// with a recovery key.
 	RecoveryKey bool `json:"has_recovery_key"`
+	// RecoveryKeyChecked is when its owner last showed they have the
+	// recovery key, if they have; see homekey.RecoveryLock.
+	RecoveryKeyChecked time.Time `json:"recovery_key_checked,omitzero"`
+	// RecoveryKeyCheckDue is true when the recovery key is to be
+	// checked by now: see homekey.RecoveryLock.CheckDue.
+	RecoveryKeyCheckDue bool `json:"recovery_key_check_due,omitempty"`
 	// EncryptAtSignIn is true when a home folder that isn't encrypted
 	// is to be encrypted when its owner next signs in.
 	EncryptAtSignIn bool `json:"encrypt_at_sign_in,omitempty"`

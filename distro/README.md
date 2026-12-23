@@ -250,6 +250,8 @@ way, or rebase `distro/main` onto it.
    security-sensitive: the system prepares it and a person confirms.
    See DESIGN.md.  *(Started: crash dumps are off, and only saved
    encrypted; SSH keys live outside home folders, changed only through
-   `ut ssh-keys`; a new recovery key is typed back before going on.)*
+   `ut ssh-keys`; a new recovery key is typed back before going on, and
+   sign-in asks about one that hasn't been checked; root is locked once
+   the computer is set up, and administrators use doas, or sudo.)*
 9. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
    *(The test image boots in QEMU; real hardware is next.)*

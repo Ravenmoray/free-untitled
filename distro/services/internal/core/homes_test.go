@@ -3,6 +3,7 @@ package core_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -242,7 +243,7 @@ func TestRecoveryKeys(t *testing.T) {
 	sys := system.NewFake()
 	e := newEngine(t, sys, "", policy)
 	rk := recoveryKeyOf(t, wantOK(t, call(e, root, "encryption on", map[string]string{"name": "ada", "password": adaPW})))
-	wantText(t, wantOK(t, call(e, ada, "encryption status", nil)), "ada              encrypted, locked\n")
+	wantText(t, wantOK(t, call(e, ada, "encryption status", nil)), "ada              encrypted, locked; recovery key not checked\n")
 	if !strings.Contains(string(wantOK(t, call(e, ada, "user show", map[string]string{"name": "ada"})).Data), `"home_has_recovery_key":true`) {
 		t.Fatal("user show doesn't say there's a recovery key")
 	}
@@ -321,4 +322,56 @@ func TestReuseEncryptedHome(t *testing.T) {
 	if !sys.HomeOpensWith("ada", "a fresh password") {
 		t.Fatal("the home folder doesn't open with the new password")
 	}
+}
+
+// A recovery key that hasn't been checked may have been written down
+// wrongly, so it's asked about sooner; typing it in checks it.  Only its
+// owner or an administrator may, never the agent: it's the key to their
+// files.
+func TestCheckRecoveryKey(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+	rk := recoveryKeyOf(t, wantOK(t, call(e, root, "encryption on", map[string]string{"name": "ada", "password": adaPW})))
+	status := func() string { return string(wantOK(t, call(e, ada, "encryption status", nil)).Data) }
+	wantText(t, wantOK(t, call(e, ada, "encryption status", nil)), "ada              encrypted, locked; recovery key not checked\n")
+	if strings.Contains(status(), "recovery_key_checked") || strings.Contains(status(), "recovery_key_check_due") {
+		t.Fatalf("a new key is checked or due:\n%s", status())
+	}
+
+	check := func(a core.Actor, key string, opts ...func(*protocol.Request)) protocol.Response {
+		return call(e, a, "encryption check-recovery-key", map[string]string{"name": "ada", "recovery-key": key}, opts...)
+	}
+	wantErr(t, check(agent, rk), protocol.ErrApproval)
+	wantErr(t, check(grace, rk), protocol.ErrApproval)
+	wantText(t, wantErr(t, check(ada, rk[:len(rk)-2]), protocol.ErrUsage), "That isn't a recovery key")
+	other, _, _ := homekey.NewRecoveryKey()
+	wantText(t, wantErr(t, check(ada, other), protocol.ErrUsage), "That isn't the recovery key for ada's home folder")
+	wantOK(t, check(ada, "(dry run)", dryRun))
+	if strings.Contains(status(), "recovery_key_checked") {
+		t.Fatal("a wrong key or a dry run counted as a check")
+	}
+
+	resp := wantOK(t, check(ada, strings.ToLower(rk)))
+	wantText(t, resp, "Checked ada's recovery key: it opens their home folder.", "To undo it:")
+	if !strings.Contains(status(), `"recovery_key_checked":"`) {
+		t.Fatalf("the check wasn't recorded:\n%s", status())
+	}
+	wantText(t, wantOK(t, call(e, ada, "encryption status", nil)), "ada              encrypted, locked\n")
+	notRecorded(t, e, rk, strings.ToLower(rk))
+
+	// Undone, it's unchecked again.
+	wantOK(t, call(e, ada, "undo", map[string]string{"change": fmt.Sprint(resp.Change.ID)}))
+	wantText(t, wantOK(t, call(e, ada, "encryption status", nil)), "recovery key not checked")
+
+	// An administrator may, and a new key starts unchecked.
+	wantOK(t, check(root, rk))
+	rk2 := recoveryKeyOf(t, wantOK(t, call(e, ada, "encryption new-recovery-key", map[string]string{"name": "ada", "password": adaPW})))
+	wantText(t, wantOK(t, call(e, ada, "encryption status", nil)), "recovery key not checked")
+	wantText(t, wantErr(t, check(ada, rk), protocol.ErrUsage), "That isn't the recovery key")
+	wantOK(t, check(ada, rk2))
+
+	// A home folder without one has none to check.
+	wantOK(t, call(e, root, "user add", map[string]string{"name": "grace", "password": "grace's password"}))
+	wantText(t, wantErr(t, call(e, grace, "encryption check-recovery-key", map[string]string{"name": "grace", "recovery-key": rk2}), protocol.ErrUsage),
+		"isn't encrypted")
 }

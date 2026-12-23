@@ -9,19 +9,29 @@
 //	         current password, a NUL, and the new one
 //	sign-in  encrypt the home folder, if its owner asked for that to happen
 //	         as they next sign in at the computer
+//	checked  record that the recovery key on standard input, just shown at
+//	         sign-in, had its end typed back right
+//	check-in remind the person signing in to check their recovery key, if
+//	         it's time to
+//	mount    unlock the home folder with its key, as key prints it, when
+//	         that was opened in another process than the session's, as
+//	         sshd's keyboard-interactive authentication does
 //
 // key and rekey read the key file in UT_HOME_KEYS (/home/.keys) and need
 // nothing else, so signing in works even while the system services
-// don't.  They exit 1 when the password doesn't open the key.
+// don't.  They exit 1 when the password doesn't open the key.  So does
+// mount, which loads the key and mounts the home folder itself.
 //
-// sign-in asks the system services; what it prints is shown to the
-// person signing in.  Nothing there is a reason to refuse a sign-in, so it
-// exits 0, or 10 once it has shown them a recovery key, for pam_ut_home
-// to wait until they have written it down.
+// sign-in, checked and check-in ask the system services; what sign-in and
+// check-in print is shown to the person signing in.  Nothing there is a
+// reason to refuse a sign-in, so they exit 0, or sign-in 10 once it has
+// shown them a recovery key, for pam_ut_home to wait until they have
+// written it down.
 package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,11 +40,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/cli"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/system"
 )
 
 // Exit statuses, as pam_ut_home reads them.
@@ -55,9 +67,12 @@ func main() {
 		logf = func(format string, a ...any) { w.Info(fmt.Sprintf(format, a...)) }
 	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: ut-home key|rekey|sign-in")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
+	// pam_ut_home gives it no PATH, and mount runs zfs(8).  It runs as
+	// root, so it uses the system's own programs only.
+	os.Setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin")
 	in, _ := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
 	defer clear(in)
 	name := os.Getenv("PAM_USER")
@@ -75,7 +90,11 @@ func main() {
 			os.Exit(exitFailed)
 		}
 		os.Exit(rekey(keys, name, string(old), string(new), logf))
-	case "sign-in":
+	case "mount":
+		h := system.NewHost()
+		h.HomeKeys = keys
+		os.Exit(mount(h, name, string(bytes.TrimSpace(in)), logf))
+	case "sign-in", "checked", "check-in":
 		socket := os.Getenv("UT_SOCKET")
 		if socket == "" {
 			socket = protocol.DefaultSocket
@@ -85,14 +104,105 @@ func main() {
 			logf("can't reach the system services: %v", err)
 			return
 		}
-		defer c.Close()
-		if signIn(c, name, string(in), os.Stdout, logf) {
-			c.Close()
-			os.Exit(exitShownKey)
+		status := exitOK
+		switch os.Args[1] {
+		case "sign-in":
+			if signIn(c, name, string(in), os.Stdout, logf) {
+				status = exitShownKey
+			}
+		case "checked":
+			status = recordChecked(c, name, string(bytes.TrimSpace(in)), logf)
+		case "check-in":
+			checkIn(c, name, time.Now(), os.Stdout, logf)
 		}
+		c.Close()
+		os.Exit(status)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: ut-home key|rekey|sign-in")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
+	}
+}
+
+const usage = "usage: ut-home key|rekey|sign-in|checked|check-in|mount"
+
+// unlocker unlocks a home folder with its key.
+type unlocker interface {
+	Users() ([]system.User, error)
+	UnlockHomeWithKey(u system.User, key []byte) error
+}
+
+// mount unlocks name's home folder with its key, in hexadecimal.
+func mount(h unlocker, name, passphrase string, logf func(string, ...any)) int {
+	key, err := hex.DecodeString(passphrase)
+	defer clear(key)
+	if err != nil || len(key) != homekey.KeySize {
+		logf("can't unlock %s's home folder: that isn't a home folder key", name)
+		return exitFailed
+	}
+	users, err := h.Users()
+	if err != nil {
+		logf("can't unlock %s's home folder: %v", name, err)
+		return exitFailed
+	}
+	for _, u := range users {
+		if u.Name != name {
+			continue
+		}
+		if err := h.UnlockHomeWithKey(u, key); err != nil {
+			logf("can't unlock %s's home folder: %v", name, err)
+			return exitFailed
+		}
+		logf("unlocked %s's home folder", name)
+		return exitOK
+	}
+	logf("can't unlock %s's home folder: there's no such account", name)
+	return exitFailed
+}
+
+// recordChecked records that name typed back the end of the recovery key
+// just shown to them right.
+func recordChecked(c caller, name, recoveryKey string, logf func(string, ...any)) int {
+	resp, err := c.Do(protocol.Request{Op: protocol.OpCall, Command: "encryption check-recovery-key",
+		Args: map[string]string{"name": name, "recovery-key": recoveryKey}})
+	if err != nil || !resp.OK {
+		logf("can't record that %s checked their recovery key: %s", name, describe(resp, err))
+		return exitFailed
+	}
+	logf("%s checked their recovery key", name)
+	return exitOK
+}
+
+// checkIn reminds name to check their recovery key, if it's time to: a
+// key that wasn't checked when it was shown, a day after; one that was,
+// every half year.
+func checkIn(c caller, name string, now time.Time, out io.Writer, logf func(string, ...any)) {
+	resp, err := c.Do(protocol.Request{Op: protocol.OpCall, Command: "encryption status"})
+	if err != nil || !resp.OK {
+		logf("can't read the encryption status: %v", describe(resp, err))
+		return
+	}
+	var status struct {
+		Homes []struct {
+			User    string    `json:"user"`
+			Checked time.Time `json:"recovery_key_checked"`
+			Due     bool      `json:"recovery_key_check_due"`
+		} `json:"homes"`
+	}
+	if err := json.Unmarshal(resp.Data, &status); err != nil {
+		logf("can't read the encryption status: %v", err)
+		return
+	}
+	for _, h := range status.Homes {
+		if h.User != name || !h.Due {
+			continue
+		}
+		if h.Checked.IsZero() {
+			fmt.Fprintln(out, "Your recovery key hasn't been checked, so it may not have been written down right.")
+		} else {
+			fmt.Fprintf(out, "Your recovery key was last checked on %s.\n", h.Checked.In(now.Location()).Format("2 January 2006"))
+		}
+		fmt.Fprintf(out, "If you have it, check it with: %s encryption check-recovery-key %s\n", core.CLIName, name)
+		fmt.Fprintf(out, "If you can't find it, make a new one: %s encryption new-recovery-key %s\n", core.CLIName, name)
 	}
 }
 

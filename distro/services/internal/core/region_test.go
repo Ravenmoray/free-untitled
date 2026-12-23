@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
@@ -173,4 +174,36 @@ func join(s []string) string {
 		out += x
 	}
 	return out
+}
+
+// Once the computer is set up, root is locked, if an administrator has a
+// password to run commands as root with doas.
+func TestSetupFinishLocksRoot(t *testing.T) {
+	sys := system.NewFake()
+	e := newEngine(t, sys, "", policy)
+	if err := sys.SetPassword("root", "root's password", ""); err != nil {
+		t.Fatal(err)
+	}
+	rootPW, _ := sys.Password("root")
+
+	// Without an administrator who has a password, root stays as it is.
+	sys.LockPassword("ada")
+	resp := wantOK(t, call(e, root, "setup finish", nil))
+	wantText(t, resp, "root isn't locked", "ut setup finish")
+	if pw, _ := sys.Password("root"); pw != rootPW {
+		t.Fatalf("root's password is %q", pw)
+	}
+	wantOK(t, call(e, root, "setup restart", nil))
+
+	sys.SetPassword("ada", adaPW, "")
+	resp = wantOK(t, call(e, root, "setup finish", nil))
+	wantText(t, resp, "root is locked: administrators such as ada run commands as root with doas, or sudo", "To undo it:")
+	if pw, _ := sys.Password("root"); pw != "locked" {
+		t.Fatalf("root's password is %q, not locked", pw)
+	}
+	// Undone, root's password comes back.
+	wantOK(t, call(e, root, "undo", map[string]string{"change": fmt.Sprint(resp.Change.ID)}))
+	if pw, _ := sys.Password("root"); pw != rootPW {
+		t.Fatalf("after undo, root's password is %q", pw)
+	}
 }

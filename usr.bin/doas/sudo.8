@@ -1,0 +1,93 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 23, 2026
+.Dt SUDO 8
+.Os
+.Sh NAME
+.Nm sudo
+.Nd run a command as root with doas
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Fl u Ar user
+.Ar command
+.Op Ar args
+.Nm
+.Op Fl n
+.Op Fl u Ar user
+.Fl s | i
+.Op Ar command
+.Nm
+.Fl l Op Ar command
+.Nm
+.Fl v | k
+.Sh DESCRIPTION
+Administrators, the members of the wheel group, run commands as root
+with
+.Xr doas 1 ,
+and root itself is locked once the computer is set up.
+This
+.Nm
+hands each of the common uses of the
+.Nm
+command to
+.Xr doas 1 ,
+so that habits and scripts that use it keep working.
+If the sudo package is installed,
+.Pa /usr/local/bin/sudo
+runs instead.
+.Pp
+The options are:
+.Bl -tag -width "-u user"
+.It Fl u Ar user
+Run the command as
+.Ar user
+rather than root.
+.It Fl s
+Run the shell from
+.Ev SHELL ,
+or, with a command, run the command with it.
+.It Fl i
+Run the user's login shell, as
+.Xr doas 1 Ns 's
+.Fl S
+does, or, with a command, as
+.Fl s
+does.
+.It Fl n
+Don't ask for a password: fail if one is needed.
+.It Fl l
+Say whether the person running it is an administrator, or, with a
+command, whether they may run it: permit or deny.
+.It Fl v
+Ask for the password, to check that it's right.
+.It Fl k , Fl K
+Do nothing:
+.Xr doas 1
+asks for the password each time, so there's none to forget.
+.It Fl H , Fl p Ar prompt
+Ignored:
+.Xr doas 1
+sets
+.Ev HOME
+to the user's own, and asks for the password its own way.
+.El
+.Pp
+.Nm
+explains, rather than guesses at, any other option of the
+.Nm
+command, such as
+.Fl E
+or
+.Fl e .
+.Sh FILES
+.Bl -tag -width "/etc/doas.conf" -compact
+.It Pa /etc/doas.conf
+who may run which commands; see
+.Xr doas.conf 5
+.El
+.Sh SEE ALSO
+.Xr doas 1 ,
+.Xr doas.conf 5 ,
+.Xr ut 1

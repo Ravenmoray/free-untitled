@@ -52,6 +52,9 @@ type Host struct {
 	DumpKey string
 	// SSHKeysDir holds each account's SSH keys.
 	SSHKeysDir string
+	// SSHHomeKeysDir holds a link to the authorized_keys file in the
+	// home folder of each account that has sshd read it.
+	SSHHomeKeysDir string
 }
 
 // NewHost returns the running system.
@@ -74,6 +77,7 @@ func NewHost() *Host {
 		Region:         defaultRegionPaths(),
 		DumpKey:        "/etc/dumpon/public-key.pem",
 		SSHKeysDir:     "/etc/ssh/keys",
+		SSHHomeKeysDir: "/etc/ssh/home-keys",
 	}
 }
 

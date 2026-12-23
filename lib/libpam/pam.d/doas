@@ -1,0 +1,18 @@
+#
+# PAM configuration for the "doas" service: the administrator's own
+# password, before a command runs as root.  Not "include system": doas
+# runs no session, so neither pam_ut_home nor pam_zfs_key has anything
+# to do, and an account without a password mustn't get root (no nullok).
+#
+
+# auth
+auth		required	pam_unix.so		no_warn try_first_pass
+
+# account
+account		required	pam_unix.so
+
+# session
+session		required	pam_permit.so
+
+# password
+password	required	pam_unix.so		no_warn try_first_pass

@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // KeySize is the size of a folder key in bytes.
@@ -85,6 +86,29 @@ type RecoveryLock struct {
 	Ephemeral []byte `json:"ephemeral"`
 	Nonce     []byte `json:"nonce"`
 	Key       []byte `json:"key"`
+	// Made is when the recovery key was made.
+	Made time.Time `json:"made,omitzero"`
+	// Checked is when its owner last showed they have it: they typed
+	// its end back as it was shown, or typed all of it in.  A key
+	// that hasn't been checked may have been written down wrongly.
+	Checked time.Time `json:"checked,omitzero"`
+}
+
+// How soon a recovery key is to be checked: one that hasn't been, a day
+// after it was made, so a mistake is found while the password still
+// works; one that has been, every half year, so a lost one is replaced.
+const (
+	CheckUncheckedAfter = 24 * time.Hour
+	CheckAgainAfter     = 182 * 24 * time.Hour
+)
+
+// CheckDue says whether the recovery key is to be checked by now.
+func (r *RecoveryLock) CheckDue(now time.Time) bool {
+	if r.Checked.IsZero() {
+		// Without Made, from before it was kept, at once.
+		return now.Sub(r.Made) >= CheckUncheckedAfter
+	}
+	return now.Sub(r.Checked) >= CheckAgainAfter
 }
 
 // NewKey makes a random folder key.
@@ -156,7 +180,21 @@ func (f *File) SetRecovery(key []byte, recoveryPublic []byte) error {
 	if err != nil {
 		return err
 	}
-	f.Recovery = &RecoveryLock{Public: pub.Bytes(), Ephemeral: eph.PublicKey().Bytes(), Nonce: nonce, Key: sealed}
+	f.Recovery = &RecoveryLock{Public: pub.Bytes(), Ephemeral: eph.PublicKey().Bytes(), Nonce: nonce, Key: sealed,
+		Made: time.Now().UTC().Truncate(time.Second)}
+	return nil
+}
+
+// CheckRecovery records that recoveryKey, typed in in full, opens the
+// folder key, at the time given.  A wrong one gives ErrWrongRecoveryKey
+// or a *FormatError.
+func (f *File) CheckRecovery(recoveryKey string, at time.Time) error {
+	key, err := f.Recover(recoveryKey)
+	if err != nil {
+		return err
+	}
+	clear(key)
+	f.Recovery.Checked = at.UTC().Truncate(time.Second)
 	return nil
 }
 

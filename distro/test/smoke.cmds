@@ -72,12 +72,32 @@ zfs get -H -o value encryption,keystatus zroot/home/bea
 @match ^aes-256-gcm$
 @match ^available$
 @login root
+# Typed back right, bea's key is checked; ada's, made by a script, isn't
+ut encryption status
+@match ^  bea +encrypted, (un)?locked$
+@match ^  ada +encrypted, locked; recovery key not checked$
 
-# At a terminal, ut asks for the end of a new recovery key
-printf 'ada password 3\nwrong\nwrong\nwrong\n' | script -q /dev/null ut encryption new-recovery-key ada
+# At a terminal, ut asks for the end of a new recovery key; one that
+# isn't typed back right stays unchecked, and is asked about at sign-in
+# a day later
+printf 'ada password 3\nwrong\nwrong\nwrong\n' | script -q /dev/null ut encryption new-recovery-key ada | tee /root/ada-new.txt
 @match Made a new recovery key
 @match That isn't how it ends
 @match Make a new recovery key once you can write it down
+sed -n 's/.*recovery key: \([0-9A-Z-]*\).*/\1/p' /root/ada-new.txt | head -1 > /root/ada2.rk; cat /root/ada2.rk
+@match ^[0-9A-Z]{4}(-[0-9A-Z]{4}){5}$
+sed -i '' -E 's/"made": *"[^"]*"/"made":"2020-01-01T00:00:00Z"/' /home/.keys/ada && stat -f '%Sp %Su' /home/.keys/ada
+@match ^-rw------- root$
+@login ada ada password 3
+@match Your recovery key hasn't been checked
+@match ut encryption check-recovery-key ada
+@login root
+[exit=2] printf 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA\n' | ut encryption check-recovery-key ada
+@match isn't the recovery key
+printf '%s\n' "$(cat /root/ada2.rk)" | ut encryption check-recovery-key ada
+@match Checked ada's recovery key: it opens their home folder
+ut encryption status
+@match ^  ada +encrypted, locked$
 
 # SSH keys are kept outside home folders, so a key signs in while an
 # encrypted one is locked, and the password then unlocks it, once
@@ -110,6 +130,28 @@ ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHo
 @match ^hello
 [timeout=120] n=0; until [ "$(zfs get -H -o value keystatus zroot/home/ada)" = unavailable ] || [ $n -ge 60 ]; do sleep 1; n=$((n+1)); done; zfs get -H -o value keystatus zroot/home/ada
 @match ^unavailable$
+# Signing in with the password, as sshd asks for it by default, unlocks
+# the home folder, which locks again at sign-out
+@send ssh -tt -o PreferredAuthentications=keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost
+[timeout=180] @expect Password for ada@\S+:
+@send ada password 3
+[timeout=180] @expect ada@\S+:~ \$ 
+@nomatch home folder is locked|Type your password
+@send zfs get -H -o value keystatus,mounted zroot/home/ada; cat note.txt; exit
+@expect @@PROMPT@@ 
+@match ^available
+@match ^yes
+@match ^hello
+[timeout=120] n=0; until [ "$(zfs get -H -o value keystatus zroot/home/ada)" = unavailable ] || [ $n -ge 60 ]; do sleep 1; n=$((n+1)); done; zfs get -H -o value keystatus zroot/home/ada
+@match ^unavailable$
+# A wrong password unlocks nothing
+@send ssh -tt -o PreferredAuthentications=keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost; echo "ssh exited $?"
+[timeout=180] @expect Password for ada@\S+:
+@send not ada's password
+[timeout=180] @expect ssh exited 255
+@expect @@PROMPT@@ 
+zfs get -H -o value keystatus zroot/home/ada
+@match ^unavailable$
 ut ssh-keys remove ada ada@smoke
 @match Stopped the key ada@smoke
 [exit=255] ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost true
@@ -123,6 +165,20 @@ cat /home/ada/note.txt
 ut user delete bea --remove-home --confirm
 ls -A /home/.keys
 @nomatch \S
+
+# ~/.ssh/authorized_keys is read only once its owner turns it on
+install -m 644 /root/ada_key.pub /tmp/ada_key.pub
+su -m ada -c 'mkdir -m 700 -p /home/ada/.ssh && cp /tmp/ada_key.pub /home/ada/.ssh/authorized_keys'
+[timeout=300] service sshd onestart > /dev/null 2>&1; service sshd onestatus
+@match is running
+[exit=255] ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost true
+ut ssh-keys allow-home-file ada
+@match without asking
+ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost 'echo signed in as $(id -un)'
+@match ^signed in as ada$
+ut ssh-keys ignore-home-file ada
+[exit=255] ssh -i /root/ada_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ada@localhost true
+service sshd onestop
 
 # The setup assistant runs at the console until the computer is set up
 ut setup status
@@ -160,7 +216,9 @@ ut setup restart
 @send n
 @expect Sign in as grace\.
 @match ^The computer is set up\.$
+@match root is locked
 @signin grace grace password 1
+@nomatch recovery key
 id -Gn
 @match \bwheel\b
 zfs get -H -o value keystatus,mounted zroot/home/grace
@@ -170,6 +228,31 @@ ut system info
 @match ^Host name: smoke-setup$
 @match ^Time zone: Europe/Oslo$
 @match ^Keyboard:  English \(UK\)$
+# root is locked once the computer is set up: administrators run
+# commands as root with doas, or sudo, and their own password.  A
+# command's output goes where it's sent.
+[exit=1] doas -n true
+@match Authorization required
+stat -f '%Sp %Su %Sg %N' /usr/bin/doas /usr/bin/sudo /etc/doas.conf
+@match ^-r-sr-xr-x root wheel /usr/bin/doas$
+@match ^-r-xr-xr-x root wheel /usr/bin/sudo$
+@match ^-rw-r----- root wheel /etc/doas.conf$
+sudo -l
+@match You're an administrator
+[exit=1] sudo -E true
+@match -E isn't available
+@send sudo sh -c 'id -un; grep "^root:" /etc/master.passwd | cut -d: -f2' > /tmp/sudo-out.txt
+@expect Password:
+@send grace password 1
+@expect @@PROMPT@@ 
+cat /tmp/sudo-out.txt
+@match ^root$
+@match ^\*$
+# The test goes on as root, which test images have no password for
+@send doas pw usermod -n root -w none
+@expect Password:
+@send grace password 1
+@expect @@PROMPT@@ 
 @login root
 readlink /etc/localtime
 @match /usr/share/zoneinfo/Europe/Oslo$
@@ -202,4 +285,4 @@ rm -f /tmp/dump-private.pem /tmp/dump-public.pem
 
 # No password or recovery key is in a log or in history
 [exit=1] grep -E 'password [0-9]' /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl
-[exit=1] grep -F -f /root/ada.rk /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl
+[exit=1] grep -F -e "$(cat /root/ada.rk)" -e "$(cat /root/ada2.rk)" /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl

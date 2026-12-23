@@ -11,24 +11,25 @@ import (
 // Fake is an in-memory system for tests and demonstrations.  It behaves
 // like a small FreeBSD machine with a few services and a ZFS pool.
 type Fake struct {
-	mu        sync.Mutex
-	rc        map[string]string
-	hostname  string
-	rcvars    map[string]string // service -> enable variable
-	running   map[string]bool
-	snapshots map[string]Snapshot
-	acct      fakeAccounts
-	net       fakeNet
-	upd       fakeUpdates
-	enc       *Encryption
-	fsHomes   map[string]*fakeHome // account name -> its home folder's file system
-	signedIn  map[string]bool
-	region    fakeRegion
-	dumpKey   string // the key crash dumps are encrypted to; "" when off
-	sshKeys   map[string][]string
-	requests  map[string]int // account name -> user ID, to encrypt at sign-in
-	homeUsed  int64
-	homeFree  int64
+	mu           sync.Mutex
+	rc           map[string]string
+	hostname     string
+	rcvars       map[string]string // service -> enable variable
+	running      map[string]bool
+	snapshots    map[string]Snapshot
+	acct         fakeAccounts
+	net          fakeNet
+	upd          fakeUpdates
+	enc          *Encryption
+	fsHomes      map[string]*fakeHome // account name -> its home folder's file system
+	signedIn     map[string]bool
+	region       fakeRegion
+	dumpKey      string // the key crash dumps are encrypted to; "" when off
+	sshKeys      map[string][]string
+	sshHomeFiles map[string]string
+	requests     map[string]int // account name -> user ID, to encrypt at sign-in
+	homeUsed     int64
+	homeFree     int64
 	// Fail makes the named operation fail, to test rollback.
 	Fail map[string]error
 	now  func() time.Time
@@ -54,19 +55,20 @@ func NewFake() *Fake {
 			// interface to say whether it's running.
 			"dhclient": "",
 		},
-		running:   map[string]bool{"cron": true, "syslogd": true},
-		snapshots: map[string]Snapshot{},
-		acct:      newFakeAccounts(),
-		net:       newFakeNet(),
-		upd:       newFakeUpdates(),
-		fsHomes:   map[string]*fakeHome{},
-		signedIn:  map[string]bool{},
-		requests:  map[string]int{},
-		homeUsed:  1 << 20,
-		homeFree:  10 << 30,
-		Fail:      map[string]error{},
-		sshKeys:   map[string][]string{},
-		now:       time.Now,
+		running:      map[string]bool{"cron": true, "syslogd": true},
+		snapshots:    map[string]Snapshot{},
+		acct:         newFakeAccounts(),
+		net:          newFakeNet(),
+		upd:          newFakeUpdates(),
+		fsHomes:      map[string]*fakeHome{},
+		signedIn:     map[string]bool{},
+		requests:     map[string]int{},
+		homeUsed:     1 << 20,
+		homeFree:     10 << 30,
+		Fail:         map[string]error{},
+		sshKeys:      map[string][]string{},
+		sshHomeFiles: map[string]string{},
+		now:          time.Now,
 	}
 }
 
@@ -238,4 +240,11 @@ func (f *Fake) Info() (Info, error) {
 		Machine:        "amd64",
 		Uptime:         42 * time.Minute,
 	}, nil
+}
+
+// SetClock has the fake tell the time with now, so tests can move it on.
+func (f *Fake) SetClock(now func() time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = now
 }

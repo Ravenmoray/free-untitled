@@ -108,3 +108,30 @@ func TestHostSSHKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestHostSSHHomeFile(t *testing.T) {
+	dir := t.TempDir()
+	h := &Host{SSHHomeKeysDir: filepath.Join(dir, "etc/ssh/home-keys")}
+	if path, err := h.SSHHomeFile("ada"); err != nil || path != "" {
+		t.Fatalf("off: %q, %v", path, err)
+	}
+	if err := h.SetSSHHomeFile("ada", "/home/ada/.ssh/authorized_keys"); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := h.SSHHomeFile("ada"); err != nil || path != "/home/ada/.ssh/authorized_keys" {
+		t.Fatalf("on: %q, %v", path, err)
+	}
+	// A link, which sshd follows as the person signing in.
+	if fi, err := os.Lstat(filepath.Join(h.SSHHomeKeysDir, "ada")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("not a link: %v, %v", fi, err)
+	}
+	if err := h.SetSSHHomeFile("ada", "relative/path"); err == nil {
+		t.Fatal("a relative path was accepted")
+	}
+	if err := h.SetSSHHomeFile("ada", ""); err != nil {
+		t.Fatal(err)
+	}
+	if path, _ := h.SSHHomeFile("ada"); path != "" {
+		t.Fatalf("still on: %q", path)
+	}
+}

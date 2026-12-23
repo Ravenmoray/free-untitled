@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
 )
@@ -188,7 +189,11 @@ func (h *Host) HomeState(u User) (HomeState, error) {
 	case p["mountpoint"] != want:
 		st.Problem = fmt.Sprintf("its file system, %s, is mounted at %s instead", ds, p["mountpoint"])
 	case st.Encrypted:
-		st.RecoveryKey, st.Problem = h.keyFileState(u, st.Unlocked)
+		var r *homekey.RecoveryLock
+		r, st.Problem = h.keyFileState(u, st.Unlocked)
+		if r != nil {
+			st.RecoveryKey, st.RecoveryKeyChecked, st.RecoveryKeyCheckDue = true, r.Checked, r.CheckDue(time.Now())
+		}
 	}
 	out, err := run("zfs", "list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", ds)
 	if err != nil {
@@ -231,15 +236,15 @@ func (h *Host) readKeyFile(name string) (*homekey.File, string, error) {
 // keyFileState says whether an encrypted home folder's key file has a
 // recovery key, and what's wrong with it, if anything.  A home folder
 // that is unlocked can still be decrypted without one.
-func (h *Host) keyFileState(u User, unlocked bool) (recovery bool, problem string) {
+func (h *Host) keyFileState(u User, unlocked bool) (recovery *homekey.RecoveryLock, problem string) {
 	f, _, err := h.readKeyFile(u.Name)
 	switch {
 	case err == nil:
-		return f.Recovery != nil, ""
+		return f.Recovery, ""
 	case unlocked:
-		return false, ""
+		return nil, ""
 	}
-	return false, err.Error() + ", so it can't be unlocked"
+	return nil, err.Error() + ", so it can't be unlocked"
 }
 
 func (h *Host) HomeSpace(u User) (used, free int64, err error) {
@@ -705,17 +710,9 @@ func removeTree(path string) error {
 }
 
 func (h *Host) UnlockHome(u User, password string) error {
-	st, err := h.HomeState(u)
-	if err != nil {
+	st, err := h.lockedHome(u)
+	if err != nil || st.Unlocked {
 		return err
-	}
-	switch {
-	case !st.Encrypted:
-		return errors.New("the home folder isn't encrypted")
-	case st.Problem != "":
-		return errors.New(st.Problem)
-	case st.Unlocked:
-		return nil
 	}
 	f, path, err := h.readKeyFile(u.Name)
 	if err != nil {
@@ -727,6 +724,39 @@ func (h *Host) UnlockHome(u User, password string) error {
 	} else if err != nil {
 		return err
 	}
+	defer clear(key)
+	return h.loadAndMount(st, key, path)
+}
+
+// UnlockHomeWithKey unlocks an encrypted home folder with the key its key
+// file opened to, as pam_ut_home's helper does when someone signs in over
+// SSH with their password: sshd asks for it in a process of its own.
+func (h *Host) UnlockHomeWithKey(u User, key []byte) error {
+	st, err := h.lockedHome(u)
+	if err != nil || st.Unlocked {
+		return err
+	}
+	return h.loadAndMount(st, key, filepath.Join(h.HomeKeys, u.Name))
+}
+
+// lockedHome returns the state of an encrypted home folder that can be
+// unlocked, if it isn't already.
+func (h *Host) lockedHome(u User) (HomeState, error) {
+	st, err := h.HomeState(u)
+	switch {
+	case err != nil:
+		return st, err
+	case !st.Encrypted:
+		return st, errors.New("the home folder isn't encrypted")
+	case st.Problem != "":
+		return st, errors.New(st.Problem)
+	}
+	return st, nil
+}
+
+// loadAndMount loads a home folder's key, from the key file at path, and
+// mounts it.
+func (h *Host) loadAndMount(st HomeState, key []byte, path string) error {
 	p, _, err := datasetProps(st.Dataset, "keystatus")
 	if err != nil {
 		return err
@@ -780,6 +810,33 @@ func (h *Host) NewRecoveryKey(u User, password string, recoveryPublic []byte) er
 		return err
 	}
 	if err := f.SetRecovery(key, recoveryPublic); err != nil {
+		return err
+	}
+	return homekey.Write(path, f)
+}
+
+func (h *Host) CheckRecoveryKey(u User, recoveryKey string, at time.Time) error {
+	return h.changeRecoveryLock(u, func(f *homekey.File) error { return f.CheckRecovery(recoveryKey, at) })
+}
+
+func (h *Host) SetRecoveryKeyChecked(u User, at time.Time) error {
+	return h.changeRecoveryLock(u, func(f *homekey.File) error {
+		f.Recovery.Checked = at.UTC().Truncate(time.Second)
+		return nil
+	})
+}
+
+// changeRecoveryLock changes what an encrypted home folder's key file
+// keeps with its recovery key.
+func (h *Host) changeRecoveryLock(u User, change func(*homekey.File) error) error {
+	f, path, err := h.readKeyFile(u.Name)
+	if err != nil {
+		return err
+	}
+	if f.Recovery == nil {
+		return homekey.ErrNoRecoveryKey
+	}
+	if err := change(f); err != nil {
 		return err
 	}
 	return homekey.Write(path, f)

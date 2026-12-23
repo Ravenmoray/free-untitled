@@ -4,6 +4,7 @@ NO_OBJ=
 
 CONFGROUPS=	CONFS
 CONFS=	README \
+	doas \
 	imap \
 	login \
 	other \

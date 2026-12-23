@@ -47,10 +47,10 @@ salted hash so undo can tell whether the password changed since.
 | network | `list`, `show`, `use-dhcp`, `set-address`, `set-dns`, `use-automatic-dns` |
 | wifi | `status`, `scan`, `known`, `join`, `forget`, `on`, `off` |
 | update | `check`, `install`, `versions`, `use`, `remove` |
-| encryption | `status`, `on`, `off`, `unlock`, `lock`, `recover`, `new-recovery-key` |
+| encryption | `status`, `on`, `off`, `unlock`, `lock`, `recover`, `new-recovery-key`, `check-recovery-key` |
 | setup | `status`, `steps`, `finish`, `restart`; and `ut setup`, the assistant |
 | crash-dumps | `status`, `on`, `off` |
-| ssh-keys | `list`, `add`, `remove` |
+| ssh-keys | `list`, `add`, `remove`, `allow-home-file`, `ignore-home-file` |
 | (built in) | `history`, `undo` |
 
 Startup tasks, such as netif, run once when the computer starts and
@@ -63,8 +63,8 @@ need areas of their own.
 ### Accounts
 
 Accounts are changed with pw(8), so the system's own rules apply.  An
-administrator is a member of `wheel`, which on FreeBSD is also who may
-use su(1).
+administrator is a member of `wheel`, who may run commands as root with
+doas(1) or sudo.
 
 - **Deleting an account keeps its home folder**, and can be undone: the
   account comes back with the same user ID, groups and password.  pw
@@ -83,6 +83,16 @@ use su(1).
 - There is always at least one administrator: the last one can't be
   deleted or demoted, not even by undoing the change that made them.
   Root and other system accounts are left to pw(8).
+- **Administrators act as root with doas(1)**, and their own password:
+  `/etc/doas.conf` lets `wheel` run any command as any user.  `sudo`
+  hands sudo's common uses to doas (`sudo CMD`, `-u USER`, `-s`, `-i`,
+  `-n`, `-l`, `-v`, `-k`) and explains the rest, such as `-E`; if the
+  sudo package is installed, that runs instead.  root itself is locked
+  once the computer is set up (see Setup assistant).  doas asks for the
+  password each time: its `persist` option works only with OpenBSD's
+  authentication, not PAM.  It's in `contrib/doas`, release 6.3p12 of
+  the portable doas, with a fix for its output going to standard error
+  (`contrib/doas/UNTITLED.md`).
 - People can change their own full name and shell.  Everything else is
   security-sensitive.  Changing your own password still goes through
   passwd(1) for now, since it has to check the old one.
@@ -161,7 +171,10 @@ is forgotten.  Wherever one is shown to someone at a terminal (`ut`,
 `ut setup` and sign-in), they type its last two groups back to show
 they've written it down; after a wrong answer it's shown again, and
 after three they're told how to make a new one, and it goes on.  A
-script or the agent gets it in `--json`'s data, and isn't asked.  When they sign in with the password, pam_ut_home(8) opens
+script or the agent gets it in `--json`'s data, and isn't asked.  A key
+typed back right is recorded as checked; one that isn't stays
+unchecked, and is asked about sooner (see `check-recovery-key` below).
+When they sign in with the password, pam_ut_home(8) opens
 the key and pam_zfs_key unlocks the home folder with it; it locks again
 when they sign out.  See `/etc/pam.d/system`.
 
@@ -191,14 +204,19 @@ when they sign out.  See `/etc/pam.d/system`.
 - `encryption unlock NAME` and `encryption lock NAME` are for sign-ins
   that don't use the password, such as SSH with a key, which leave the
   home folder locked, and say so.  People unlock and lock their own;
-  anyone else's needs an administrator.  Over SSH, only password
-  authentication unlocks it: keyboard-interactive, sshd's default way of
-  asking for the password, authenticates in a process of its own, and
-  what it opens never reaches the session.  So after a sign-in that
-  leaves it locked, pam_ut_home sets `UT_HOME_LOCKED`, and
-  `/etc/profile.d/ut-home.sh` asks for the password once and unlocks it,
-  in shells that read `/etc/profile`, such as sh, the default; Control-C
-  goes on without.  It locks again when the last session ends.
+  anyone else's needs an administrator.  After such a sign-in,
+  pam_ut_home sets `UT_HOME_LOCKED`, and `/etc/profile.d/ut-home.sh` asks
+  for the password once and unlocks it, in shells that read
+  `/etc/profile`, such as sh, the default; Control-C goes on without.
+  It locks again when the last session ends.
+- **Signing in over SSH with the password unlocks it**, as at the
+  computer.  sshd asks for the password with keyboard-interactive
+  authentication, which runs PAM's authentication and account steps in a
+  process of their own, so the key pam_ut_home opens never reaches the
+  session.  With its `unlock` option, in `/etc/pam.d/sshd`, it keeps the
+  key until the account step, last in that chain once the account is let
+  in, and has its helper unlock the home folder then; pam_zfs_key still
+  counts the session and locks the home folder when the last one ends.
 - `encryption recover NAME` asks for the recovery key and a new
   password, and sets it: the key file opens with it from then on, and so
   does the account.  The recovery key keeps working.  It's typed as
@@ -211,6 +229,18 @@ when they sign out.  See `/etc/pam.d/system`.
   new recovery key; the old one stops working.  It's how someone whose
   home folder an administrator encrypted gets one only they have seen,
   and how to replace one that has been used.
+- `encryption check-recovery-key NAME` asks for the whole recovery key,
+  says whether it opens the home folder, and records when it did.  A key
+  that hasn't been checked, because its end wasn't typed back right or a
+  script made it, may have been written down wrongly: a day after it was
+  made, sign-in says so and how to check it or make another, at each
+  sign-in until one of those is done.  A checked key is asked about
+  again half a year later, in case it's been lost.  `encryption status`
+  shows which keys haven't been checked (`recovery_key_checked` and
+  `recovery_key_check_due` in `--json`), for the agent's own check-ins.
+  People check their own, administrators anyone's; the agent never
+  handles a recovery key.  Undoing a check marks the key unchecked
+  again.
 - A new password locks the key with it too, which needs the current
   password: `user set-password NAME --current-password` asks for both,
   and `passwd` asks for it anyway.  Neither changes the recovery key.
@@ -314,10 +344,10 @@ command says so and changes nothing.
 
 sshd reads each person's keys from `/etc/ssh/keys/NAME`, which root
 owns and everyone may read (sshd reads it as the person signing in),
-not from `~/.ssh/authorized_keys`.  Outside the home folder, a key
-signs in while an encrypted home folder is locked; and since only root
-can change the file, a program running as someone, the agent included,
-can't add a way in behind their back.
+not from `~/.ssh/authorized_keys`, unless they turn that on.  Outside
+the home folder, a key signs in while an encrypted home folder is
+locked; and since only root can change the file, a program running as
+someone, the agent included, can't add a way in behind their back.
 
 - `ssh-keys list NAME` shows NAME's keys: fingerprint, type and comment.
 - `ssh-keys add NAME FILE` adds the keys in a `.pub` or authorized_keys
@@ -328,9 +358,19 @@ can't add a way in behind their back.
   it anywhere.  `ssh-copy-id` writes `~/.ssh/authorized_keys`, which
   isn't read: use this instead.
 - `ssh-keys remove NAME KEY` removes a key by fingerprint or comment.
+- `ssh-keys allow-home-file NAME` has sshd also read
+  `~NAME/.ssh/authorized_keys`, as tools such as `ssh-copy-id` expect;
+  `ssh-keys ignore-home-file NAME` stops it, as by default.  It links
+  that file from `/etc/ssh/home-keys/NAME`, sshd's second
+  `AuthorizedKeysFile`, which sshd opens as the person and checks as it
+  would `~/.ssh/authorized_keys`.  Any program running as them can then
+  add a key, and so a way in, without asking, and the file can only be
+  read while the home folder is unlocked; the command says so.  People
+  turn it on for themselves; anyone else's, and the agent, need an
+  administrator.  `ssh-keys list` says when it's on.
 
-Each can be undone, and deleting an account deletes its keys, which
-undoing that brings back.
+Each can be undone, and deleting an account deletes its keys and its
+home file link, which undoing that brings back.
 
 ### Setup assistant
 
@@ -355,12 +395,18 @@ assistant will ask the same ones.
   console is never left unusable.
 - **Finishing needs an administrator**, so someone can sign in and
   change settings.  `setup restart` brings the assistant back.
+- **Finishing locks root**, once an administrator has a password to
+  run commands as root with doas or sudo; if none has, it says so and
+  leaves root alone.  Undoing it brings root's password back, except an
+  empty one, which undo doesn't restore, so then it can't be undone.
 - **Answers carry from step to step in memory only.**  The encryption
   step uses the password the account step asked for, so it isn't typed
   again, and it's never written down anywhere.
 - **Test images start set up**, since tests sign in as root;
-  `mkimage.sh -c` marks them so.  The smoke test runs the assistant at
-  the console after `ut setup restart`.
+  `mkimage.sh -c` marks them so, without `setup finish`, so root isn't
+  locked.  The smoke test runs the assistant at the console after `ut
+  setup restart`, checks that root is locked, and gives it its empty
+  password back with doas.
 
 ## How a change works
 

@@ -58,6 +58,8 @@ groups, to check they have written it down, as
 does.
 After a wrong answer it shows the key again; after three, or if nothing
 is typed, it says how to make a new one, and the sign-in goes on.
+A right answer has the helper record that the key was checked; one that
+wasn't stays unchecked.
 It opens the new key for
 .Xr pam_zfs_key 8
 as the authentication function would have.
@@ -67,13 +69,7 @@ function says how to unlock the home folder.
 If authentication didn't open the key at all and the home folder isn't
 unlocked yet, it says the home folder is locked and how to unlock it.
 That happens when signing in over SSH with a key, which leaves the home
-folder locked, and when
-.Xr sshd 8
-asks for the password with keyboard-interactive authentication, its
-default: that runs authentication in a process of its own, so neither
-this module's key nor
-.Xr pam_zfs_key 8 Ns 's
-copy of it reaches the session.
+folder locked.
 .Xr sshd 8
 shows the message only to interactive sessions.
 It also sets
@@ -105,6 +101,29 @@ is the way to make it.
 Once the password has changed, the module locks the key with the new
 one.
 .Pp
+Last, for an account with a key file, unless
+.Dv PAM_SILENT
+is given or a recovery key was just shown, the session function has the
+helper ask the system services whether it's time to check the recovery
+key, and shows what it says: a key that wasn't checked when it was shown
+is asked about a day after it was made, and one that was, half a year
+after it last was.
+.Pp
+.Xr sshd 8
+asks for the password with keyboard-interactive authentication by
+default, which runs the authentication and account functions in a
+process of their own, so neither this module's key nor
+.Xr pam_zfs_key 8 Ns 's
+copy of it reaches the session.
+With the
+.Cm unlock
+option, the authentication function keeps a copy of the key, and the
+account function, last in the account chain, has the helper unlock the
+home folder with it, unless it's unlocked already.
+.Xr pam_zfs_key 8
+still counts the session, and locks the home folder when the last one
+ends.
+.Pp
 For accounts without a key file and with nothing waiting, every function
 does nothing.
 The authentication and session functions never refuse a sign-in.
@@ -123,6 +142,13 @@ instead.
 Never encrypt a home folder; only open and re-lock keys.
 .Pa /etc/pam.d/sshd
 uses it, as home folders are only encrypted at sign-in at the computer.
+.It Cm unlock
+For the authentication and account functions: unlock the home folder in
+the account chain, as described above.
+.Pa /etc/pam.d/sshd
+uses it, with the modules before it in the account chain marked
+.Cm requisite ,
+so that a home folder is only unlocked for an account that is let in.
 .It Cm helper Ns = Ns Ar program
 Run
 .Ar program
@@ -136,6 +162,9 @@ is after
 for authentication and passwords, and before
 .Xr pam_zfs_key 8
 for authentication and the session.
+In
+.Pa /etc/pam.d/sshd
+it is also last in the account chain.
 .Sh FILES
 .Bl -tag -width ".Pa /var/db/utd/encrypt-at-sign-in" -compact
 .It Pa /home/.keys

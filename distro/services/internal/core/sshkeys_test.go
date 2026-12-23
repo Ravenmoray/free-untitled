@@ -64,14 +64,37 @@ func TestSSHKeys(t *testing.T) {
 	}
 
 	// Deleting the account deletes its keys; undoing that restores them.
+	// ~/.ssh/authorized_keys is read only if its owner, or an
+	// administrator, turns it on: any program of theirs can write it.
+	ada1 := map[string]string{"name": "ada"}
+	wantErr(t, call(e, agent, "ssh-keys allow-home-file", ada1), protocol.ErrApproval)
+	wantErr(t, call(e, alice, "ssh-keys allow-home-file", ada1), protocol.ErrApproval)
+	wantText(t, wantOK(t, call(e, ada, "ssh-keys allow-home-file", ada1)), "/home/ada/.ssh/authorized_keys", "without asking")
+	if path, _ := sys.SSHHomeFile("ada"); path != "/home/ada/.ssh/authorized_keys" {
+		t.Fatalf("home file %q", path)
+	}
+	wantText(t, wantOK(t, call(e, ada, "ssh-keys list", ada1)), "So can the keys in /home/ada/.ssh/authorized_keys")
+	wantText(t, wantOK(t, call(e, ada, "ssh-keys allow-home-file", ada1)), "can already sign in")
+	wantText(t, wantOK(t, call(e, ada, "ssh-keys ignore-home-file", ada1)), "Stopped reading ada's SSH keys")
+	if path, _ := sys.SSHHomeFile("ada"); path != "" {
+		t.Fatalf("home file %q after turning it off", path)
+	}
+
 	wantOK(t, call(e, root, "user add", map[string]string{"name": "bea", "password": "bea password 1"}))
 	wantOK(t, call(e, root, "ssh-keys add", map[string]string{"name": "bea", "public-key": laptop}))
+	wantOK(t, call(e, root, "ssh-keys allow-home-file", map[string]string{"name": "bea"}))
 	resp = wantOK(t, call(e, root, "user delete", map[string]string{"name": "bea"}))
 	if lines, _ := sys.SSHKeys("bea"); len(lines) != 0 {
 		t.Fatalf("after delete: %q", lines)
 	}
+	if path, _ := sys.SSHHomeFile("bea"); path != "" {
+		t.Fatalf("home file %q after delete", path)
+	}
 	wantOK(t, call(e, root, "undo", map[string]string{"change": fmt.Sprint(resp.Change.ID)}))
 	if lines, _ := sys.SSHKeys("bea"); len(lines) != 1 {
 		t.Fatalf("after undoing the delete: %q", lines)
+	}
+	if path, _ := sys.SSHHomeFile("bea"); path == "" {
+		t.Fatal("the home file wasn't restored")
 	}
 }

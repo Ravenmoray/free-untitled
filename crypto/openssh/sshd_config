@@ -43,8 +43,10 @@
 # The default is to check both .ssh/authorized_keys and .ssh/authorized_keys2.
 # Untitled: each person's keys are kept outside their home folder, so a
 # key works while an encrypted home folder is locked, and only ut(1)
-# changes them (ut ssh-keys); ~/.ssh/authorized_keys isn't read.
-AuthorizedKeysFile	/etc/ssh/keys/%u
+# changes them (ut ssh-keys).  ~/.ssh/authorized_keys is read only for
+# those who turn it on (ut ssh-keys allow-home-file), which links it
+# from /etc/ssh/home-keys.
+AuthorizedKeysFile	/etc/ssh/keys/%u /etc/ssh/home-keys/%u
 
 #AuthorizedPrincipalsFile none
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/effect"
@@ -33,6 +34,9 @@ const (
 	// target: account name; "set" while an encrypted home folder's key
 	// opens with a recovery key, else absent
 	KindHomeRecoveryKey = "home-recovery-key"
+	// target: account name; when its owner last showed they have the
+	// recovery key, as RFC 3339, else absent
+	KindHomeRecoveryCheck = "home-recovery-check"
 )
 
 // secrets are what a step is given as its one secret, which is never
@@ -320,6 +324,71 @@ func (homeRecoveryKeyHandler) CanRestore(from, to effect.State) bool { return fa
 
 func (homeRecoveryKeyHandler) SharedByVersions() bool { return true }
 
+type homeRecoveryCheckHandler struct{ sys system.System }
+
+func (h homeRecoveryCheckHandler) Read(name string) (effect.State, error) {
+	_, st, ok, err := homeEncryptionHandler(h).home(name)
+	if err != nil || !ok || !st.RecoveryKey || st.RecoveryKeyChecked.IsZero() {
+		return effect.Absent, err
+	}
+	return effect.Is(st.RecoveryKeyChecked.UTC().Format(time.RFC3339)), nil
+}
+
+func (h homeRecoveryCheckHandler) user(name string, to effect.State) (system.User, time.Time, error) {
+	var at time.Time
+	if to.Present {
+		var err error
+		if at, err = time.Parse(time.RFC3339, to.Value); err != nil {
+			return system.User{}, at, err
+		}
+	}
+	u, _, ok, err := homeEncryptionHandler(h).home(name)
+	if err == nil && !ok {
+		err = fmt.Errorf("there is no account %s", name)
+	}
+	return u, at, err
+}
+
+// Apply puts back when the recovery key was last checked, or that it
+// wasn't, as undoing a check does.
+func (h homeRecoveryCheckHandler) Apply(name string, to effect.State) error {
+	u, at, err := h.user(name, to)
+	if err != nil {
+		return err
+	}
+	return h.sys.SetRecoveryKeyChecked(u, at)
+}
+
+// ApplySecret checks the recovery key, and records when.
+func (h homeRecoveryCheckHandler) ApplySecret(name string, to effect.State, secret string) error {
+	s, err := decodeSecrets(secret)
+	if err != nil {
+		return err
+	}
+	u, at, err := h.user(name, to)
+	if err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return fmt.Errorf("a check of %s's recovery key needs the time it's made at", name)
+	}
+	return recoveryRefused(h.sys.CheckRecoveryKey(u, s.RecoveryKey, at), name)
+}
+
+func (homeRecoveryCheckHandler) Describe(name string, from, to effect.State) string {
+	switch {
+	case !to.Present:
+		return "Mark " + name + "'s recovery key as not checked"
+	case from.Present && to.Value < from.Value:
+		return "Put back when " + name + "'s recovery key was checked before"
+	}
+	return "Check " + name + "'s recovery key, and record that it opens their home folder"
+}
+
+func (homeRecoveryCheckHandler) CanRestore(from, to effect.State) bool { return true }
+
+func (homeRecoveryCheckHandler) SharedByVersions() bool { return true }
+
 // recoveryRefused turns what's wrong with a recovery key into the usage
 // errors the commands give.
 func recoveryRefused(err error, name string) error {
@@ -363,6 +432,15 @@ type homeStatus struct {
 	// RecoveryKey is true when it's encrypted and also opens with a
 	// recovery key.
 	RecoveryKey bool `json:"has_recovery_key"`
+	// RecoveryKeyChecked is when its owner last showed they have the
+	// recovery key: they typed its end back as it was shown, or all of
+	// it in with "encryption check-recovery-key".  A key that hasn't
+	// been checked may have been written down wrongly.
+	RecoveryKeyChecked time.Time `json:"recovery_key_checked,omitzero"`
+	// RecoveryKeyCheckDue is true when it's time to ask its owner to
+	// check the recovery key: a day after it was made if it hasn't been
+	// checked, else half a year after it last was.
+	RecoveryKeyCheckDue bool `json:"recovery_key_check_due,omitempty"`
 	// AtSignIn is true when it's to be encrypted at its owner's next
 	// sign-in.
 	AtSignIn bool   `json:"encrypt_at_sign_in,omitempty"`
@@ -384,7 +462,8 @@ func homeStatuses(sys system.System) ([]homeStatus, error) {
 			return nil, err
 		}
 		out = append(out, homeStatus{User: u.Name, Path: u.Home, Encrypted: st.Encrypted, Unlocked: st.Unlocked,
-			RecoveryKey: st.RecoveryKey, AtSignIn: st.EncryptAtSignIn, Problem: st.Problem})
+			RecoveryKey: st.RecoveryKey, RecoveryKeyChecked: st.RecoveryKeyChecked, RecoveryKeyCheckDue: st.RecoveryKeyCheckDue,
+			AtSignIn: st.EncryptAtSignIn, Problem: st.Problem})
 	}
 	return out, nil
 }
@@ -743,6 +822,47 @@ func encryptionCommands(sys system.System) []*core.Command {
 				}, nil
 			},
 		},
+		{
+			Spec: registry.Spec{
+				Name:    "encryption check-recovery-key",
+				Summary: "Check that a recovery key, typed in in full, opens a home folder, and record that it does",
+				Args: []registry.Arg{
+					userArg(),
+					{Name: "recovery-key", Kind: registry.Secret, Required: true,
+						Help: "the home folder's recovery key, as it was written down, such as 7KQ2-M9XD-4HPA-W1TS-QE8C-B2VN"},
+				},
+				Tier: registry.TierOwn, Changes: true,
+			},
+			Plan: func(ctx *core.Context, a core.Args) (*core.Plan, error) {
+				name := a.String("name")
+				st, err := encryptedHome(sys, name)
+				if err != nil {
+					return nil, err
+				}
+				switch {
+				case st.Problem != "":
+					return nil, core.Usage("", "%s's recovery key can't be checked: %s.", name, st.Problem)
+				case !st.RecoveryKey:
+					return nil, core.Usage(fmt.Sprintf("Make one: %s encryption new-recovery-key %s", core.CLIName, name),
+						"%s's home folder has no recovery key.", name)
+				}
+				// A dry run isn't given the secrets; see cmd/ut.
+				var fe *homekey.FormatError
+				if _, err := homekey.RecoveryPublic(a.String("recovery-key")); errors.As(err, &fe) && !ctx.DryRun {
+					return nil, badRecoveryKey(fe)
+				} else if err != nil && !ctx.DryRun {
+					return nil, err
+				}
+				now := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+				return &core.Plan{
+					Intents: []core.Intent{{Kind: KindHomeRecoveryCheck, Target: name, To: effect.Is(now),
+						Secret: secrets{RecoveryKey: a.String("recovery-key")}.encode()}},
+					Tier: homeTier(ctx, name),
+					Done: "Checked " + name + "'s recovery key: it opens their home folder",
+					Note: "Keep it somewhere safe, away from the computer.",
+				}, nil
+			},
+		},
 	}
 }
 
@@ -916,8 +1036,13 @@ func describeEncryption(s encryptionStatus) string {
 			case h.Encrypted:
 				state = "encrypted, locked"
 			}
-			if h.Encrypted && !h.RecoveryKey {
+			switch {
+			case h.Encrypted && !h.RecoveryKey:
 				state += "; no recovery key"
+			case h.RecoveryKey && h.RecoveryKeyChecked.IsZero():
+				state += "; recovery key not checked"
+			case h.RecoveryKeyCheckDue:
+				state += "; recovery key last checked " + h.RecoveryKeyChecked.Local().Format("2 January 2006")
 			}
 			lines = append(lines, fmt.Sprintf("  %-16s %s", h.User, state))
 			if h.Problem != "" {

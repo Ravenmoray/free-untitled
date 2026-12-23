@@ -44,9 +44,22 @@
  * person should see, recovery key included, and then opens the new key
  * for pam_zfs_key.
  *
+ * sshd's keyboard-interactive authentication, its usual way of asking
+ * for the password, runs the auth and account steps in a process of its
+ * own, so the key never reaches pam_zfs_key in the session's.  With the
+ * "unlock" option, the auth step keeps the key, and the account step, once
+ * the account has been let in, has the helper unlock the home folder with
+ * it; pam_zfs_key still counts the session, so that the home folder locks
+ * when the last one ends.
+ *
  * A sign-in whose authentication didn't open the key, such as one over
  * SSH with a key, leaves the home folder locked; the session step says so,
  * and how to unlock it.
+ *
+ * When a recovery key is shown at sign-in, the person types its end back,
+ * to check they've written it down; the helper records that they did.  A
+ * key that hasn't been checked is asked about at a later sign-in, as is
+ * one that was checked long ago.
  *
  * Nothing here ever refuses a sign-in; it refuses a password change that
  * would leave the home folder opening with another password than the
@@ -70,6 +83,7 @@
 #include <unistd.h>
 
 #define PAM_SM_AUTH
+#define PAM_SM_ACCOUNT
 #define PAM_SM_SESSION
 #define PAM_SM_PASSWORD
 
@@ -83,6 +97,7 @@
 #define PASSWORD_DATA		"pam_ut_home_password"
 #define KEY_FAILED_DATA		"pam_ut_home_key_failed"
 #define KEY_OPENED_DATA		"pam_ut_home_key_opened"
+#define KEY_DATA		"pam_ut_home_key"
 
 /* The helper's exit statuses. */
 #define HELPER_OK		0	/* done */
@@ -323,6 +338,7 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags __unused,
 	(void)pam_set_data(pamh, PASSWORD_DATA, NULL, NULL);
 	(void)pam_set_data(pamh, KEY_FAILED_DATA, NULL, NULL);
 	(void)pam_set_data(pamh, KEY_OPENED_DATA, NULL, NULL);
+	(void)pam_set_data(pamh, KEY_DATA, NULL, NULL);
 	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
 	    !valid_user(user))
 		return (PAM_IGNORE);
@@ -344,6 +360,12 @@ pam_sm_authenticate(pam_handle_t *pamh, int flags __unused,
 			(void)pam_set_item(pamh, PAM_AUTHTOK, key);
 			(void)pam_set_data(pamh, KEY_OPENED_DATA, &key_opened,
 			    NULL);
+			/* For the account step; see pam_sm_acct_mgmt(). */
+			if (openpam_get_option(pamh, "unlock") != NULL &&
+			    (copy = strdup(key)) != NULL &&
+			    pam_set_data(pamh, KEY_DATA, copy, free_password) !=
+			    PAM_SUCCESS)
+				free_password(pamh, copy, 0);
 			break;
 		case HELPER_WRONG:
 			/* Said in the session, if the password was right. */
@@ -387,7 +409,7 @@ recovery_symbols(const char *s, char *out, size_t outsize)
 static void
 check_written_down(pam_handle_t *pamh, const char *user, const char *shown)
 {
-	char want[RECOVERY_SIZE], got[RECOVERY_SIZE], *resp;
+	char want[RECOVERY_SIZE], got[RECOVERY_SIZE], discard[128], *resp;
 	size_t len;
 	int i, right;
 
@@ -410,9 +432,12 @@ check_written_down(pam_handle_t *pamh, const char *user, const char *shown)
 			(void)pam_info(pamh, "That isn't how it ends. Here it "
 			    "is again; check what you wrote:\n\n  %s\n", shown);
 	}
-	if (right)
+	if (right) {
 		(void)pam_info(pamh, "That's right.");
-	else
+		/* So it isn't asked about at a later sign-in. */
+		(void)run_helper(pamh, "checked", user, shown, strlen(shown),
+		    discard, sizeof(discard), NULL, 0);
+	} else
 		(void)pam_info(pamh, "Make a new recovery key once you can "
 		    "write it down: ut encryption new-recovery-key %s", user);
 	explicit_bzero(want, sizeof(want));
@@ -426,17 +451,47 @@ pam_sm_setcred(pam_handle_t *pamh __unused, int flags __unused,
 	return (PAM_IGNORE);
 }
 
+/*
+ * With "unlock", last in the account chain, after the modules that can
+ * refuse the account, as "requisite": unlock the home folder with the key
+ * the auth step opened, if it's still locked.  sshd's keyboard-interactive
+ * authentication runs the account chain in the same process as the auth
+ * chain, but not the session's.
+ */
 PAM_EXTERN int
-pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
+pam_sm_acct_mgmt(pam_handle_t *pamh, int flags __unused,
+    int argc __unused, const char *argv[] __unused)
+{
+	char out[512];
+	const void *key;
+	const char *user;
+
+	if (openpam_get_option(pamh, "unlock") == NULL ||
+	    pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
+	    !valid_user(user) ||
+	    pam_get_data(pamh, KEY_DATA, &key) != PAM_SUCCESS || key == NULL)
+		return (PAM_IGNORE);
+	if (!home_mounted(user))
+		(void)run_helper(pamh, "mount", user, key, strlen(key), out,
+		    sizeof(out), NULL, 0);
+	explicit_bzero(out, sizeof(out));
+	(void)pam_set_data(pamh, KEY_DATA, NULL, NULL);
+	return (PAM_IGNORE);
+}
+
+PAM_EXTERN int
+pam_sm_open_session(pam_handle_t *pamh, int flags,
     int argc __unused, const char *argv[] __unused)
 {
 	char key[KEY_CHARS + 2], shown[RECOVERY_SIZE], *resp;
 	const void *password;
 	const char *user;
+	int shown_key;
 
 	if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS ||
 	    !valid_user(user))
 		return (PAM_IGNORE);
+	shown_key = 0;
 	if (pam_get_data(pamh, PASSWORD_DATA, &password) == PAM_SUCCESS &&
 	    password != NULL) {
 		/*
@@ -448,6 +503,7 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
 		if (run_helper(pamh, "sign-in", user, password,
 		    strlen(password), NULL, 0, shown, sizeof(shown)) ==
 		    HELPER_SHOWN_KEY) {
+			shown_key = 1;
 			if (shown[0] != '\0')
 				check_written_down(pamh, user, shown);
 			else if (pam_prompt(pamh, PAM_PROMPT_ECHO_ON, &resp,
@@ -487,6 +543,12 @@ pam_sm_open_session(pam_handle_t *pamh, int flags __unused,
 		(void)pam_putenv(pamh, "UT_HOME_LOCKED=1");
 	}
 	(void)pam_set_data(pamh, KEY_OPENED_DATA, NULL, NULL);
+	(void)pam_set_data(pamh, KEY_DATA, NULL, NULL);
+	/* Ask about a recovery key that hasn't been checked for a while. */
+	if (!shown_key && (flags & PAM_SILENT) == 0 &&
+	    has_file(pamh, "keys", DEFAULT_KEYS, user))
+		(void)run_helper(pamh, "check-in", user, "", 0, NULL, 0, NULL,
+		    0);
 	return (PAM_IGNORE);
 }
 

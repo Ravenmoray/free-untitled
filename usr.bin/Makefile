@@ -29,6 +29,7 @@ SUBDIR=	alias \
 	cut \
 	diff \
 	dirname \
+	doas \
 	dtc \
 	du \
 	elfctl \

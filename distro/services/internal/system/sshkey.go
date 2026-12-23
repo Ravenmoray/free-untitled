@@ -22,6 +22,12 @@ type SSHKeys interface {
 	// SetSSHKeys replaces name's keys file with lines, or removes it
 	// when lines is empty.
 	SetSSHKeys(name string, lines []string) error
+	// SSHHomeFile returns the file in name's home folder that sshd also
+	// reads keys from, or "" when it reads none there, as by default.
+	SSHHomeFile(name string) (string, error)
+	// SetSSHHomeFile has sshd also read keys from path, a file in
+	// name's home folder, or stops it when path is "".
+	SetSSHHomeFile(name, path string) error
 }
 
 // SSHKey is a public key, as an authorized_keys line has it.

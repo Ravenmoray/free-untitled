@@ -141,7 +141,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		// key down; a script or the agent gets it in --json's data.
 		if key := shownRecoveryKey(resp.Data); key != "" {
 			if in := typeBackInput(); in != nil {
-				checkWrittenDown(in, stdout, args["name"], key)
+				checkWrittenDown(c, in, stdout, args["name"], key)
 			}
 		}
 		return exitOK

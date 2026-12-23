@@ -314,8 +314,20 @@ encryption, the computer's name, remote sign-in and updates.
   and nothing running as the person can add a way in.  And since losing
   both the password and the recovery key loses the files, the person
   types the end of a new recovery key back before going on.  Still open:
-  reminders to check the recovery key is still at hand, and backups
-  keyed separately, so that a lost key doesn't mean lost files.
+  backups keyed separately, so that a lost key doesn't mean lost files.
+- **Root, sudo, SSH passwords and unchecked keys.** Decided: root is
+  locked once the computer is set up, and administrators run commands
+  as root with doas and their own password; `sudo` hands sudo's common
+  uses to doas, so habits and scripts keep working.  A recovery key
+  whose end wasn't typed back right stays unchecked, and sign-in asks
+  about it a day later; a checked one, half a year later; `ut encryption
+  check-recovery-key` checks it whole.  Signing in over SSH with the
+  password unlocks the home folder, as at the computer.  sshd ignores
+  `~/.ssh/authorized_keys` unless its owner turns it on, per person,
+  knowing that any program of theirs can then add a key.  Still open:
+  doas asks for the password every time, as its `persist` needs
+  OpenBSD's authentication; remembering it for a few minutes, per
+  terminal, would be closer to what people expect of sudo.
 - **Encrypted by default.** Should the first-run assistant encrypt the
   first account's home folder, as a Mac turns FileVault on?  Recovery is
   settled now, so it could, showing the recovery key as the last step.

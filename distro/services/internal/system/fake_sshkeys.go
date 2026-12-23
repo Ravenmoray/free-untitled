@@ -19,3 +19,23 @@ func (f *Fake) SetSSHKeys(name string, lines []string) error {
 	}
 	return nil
 }
+
+func (f *Fake) SSHHomeFile(name string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sshHomeFiles[name], nil
+}
+
+func (f *Fake) SetSSHHomeFile(name, path string) error {
+	if err := f.fail("SetSSHHomeFile", name); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if path == "" {
+		delete(f.sshHomeFiles, name)
+	} else {
+		f.sshHomeFiles[name] = path
+	}
+	return nil
+}

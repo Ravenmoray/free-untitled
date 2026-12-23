@@ -118,12 +118,15 @@ if command -v go >/dev/null 2>&1; then
 	    "$ROOT/usr/local/libexec/ut-console"
 	metalog_add usr/local/libexec/ut-console 0555
 	# After an SSH key sign-in, ask for the password to unlock an
-	# encrypted home folder.  The keys are in /etc/ssh/keys.
+	# encrypted home folder.  The keys are in /etc/ssh/keys, and
+	# /etc/ssh/home-keys links to the ~/.ssh/authorized_keys of those
+	# who turned it on ("ut ssh-keys allow-home-file").
 	cp "$SRCDIR/distro/services/etc/profile.d/ut-home.sh" \
 	    "$ROOT/etc/profile.d/ut-home.sh"
 	metalog_add etc/profile.d/ut-home.sh
-	mkdir -p "$ROOT/etc/ssh/keys"
+	mkdir -p "$ROOT/etc/ssh/keys" "$ROOT/etc/ssh/home-keys"
 	metalog_add etc/ssh/keys 0755
+	metalog_add etc/ssh/home-keys 0755
 	printf '%s\n' '' '#' \
 	    "# $DISTRO_NAME: the console's sign-in, which runs the setup assistant" \
 	    '# until the computer is set up.  See /usr/local/libexec/ut-console.' \

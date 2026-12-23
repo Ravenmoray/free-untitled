@@ -12,6 +12,7 @@ import (
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/homekey"
+	"github.com/Ravenmoray/free-untitled/distro/services/internal/protocol"
 )
 
 // After a new recovery key is shown, the person types its last two
@@ -45,25 +46,41 @@ func shownRecoveryKey(data json.RawMessage) string {
 }
 
 // checkWrittenDown asks for the end of recoveryKey, just shown for
-// name's home folder.  It returns errStopped if the input ends.
-func checkWrittenDown(in *bufio.Reader, out io.Writer, name, recoveryKey string) error {
+// name's home folder, and says whether it was typed back right; if it
+// was, it records that with c, so the key isn't asked about again for a
+// while.  A key that wasn't stays unchecked, so it's asked about sooner.
+// It returns errStopped if the input ends.
+func checkWrittenDown(c caller, in *bufio.Reader, out io.Writer, name, recoveryKey string) (bool, error) {
 	for try := 1; ; try++ {
 		fmt.Fprint(out, "\n"+typeBackPrompt)
 		line, err := in.ReadString('\n')
 		if err != nil && (err != io.EOF || line == "") {
 			fmt.Fprintln(out)
 			fmt.Fprintln(out, makeNewOne(name))
-			return errStopped
+			return false, errStopped
 		}
 		if homekey.RecoveryKeyEndsWith(recoveryKey, strings.TrimRight(line, "\r\n"), typeBackGroups) {
 			fmt.Fprintln(out, "That's right.")
-			return nil
+			recordChecked(c, out, name, recoveryKey)
+			return true, nil
 		}
 		if try == typeBackTries {
 			fmt.Fprintln(out, makeNewOne(name))
-			return nil
+			return false, nil
 		}
 		fmt.Fprintf(out, "That isn't how it ends. Here it is again; check what you wrote:\n\n  %s\n", recoveryKey)
+	}
+}
+
+// recordChecked records that name's recovery key was checked.
+func recordChecked(c caller, out io.Writer, name, recoveryKey string) {
+	resp, err := c.Do(protocol.Request{Op: protocol.OpCall, Command: "encryption check-recovery-key",
+		Args: map[string]string{"name": name, "recovery-key": recoveryKey}})
+	switch {
+	case err != nil:
+		fmt.Fprintf(out, "That couldn't be recorded, so you'll be asked about the key again: %v\n", err)
+	case !resp.OK && resp.Error != nil:
+		fmt.Fprintf(out, "That couldn't be recorded, so you'll be asked about the key again: %s\n", resp.Error.Message)
 	}
 }
 

@@ -176,7 +176,7 @@ func (a *assistant) steps(steps []protocol.SetupStep) error {
 				case s.TypeBack != "" && key != "":
 					// Typing the key's end back is how to go on.
 					fmt.Fprintln(a.out, "\n"+wrap(s.Pause, 72))
-					if err := checkWrittenDown(a.in, a.out, args["name"], key); err != nil {
+					if _, err := checkWrittenDown(a.c, a.in, a.out, args["name"], key); err != nil {
 						return err
 					}
 				case s.Pause != "":

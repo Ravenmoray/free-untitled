@@ -128,8 +128,8 @@ func (u User) Person() bool {
 	return u.UID >= 1000 && u.UID < 65534
 }
 
-// AdminGroup is the group whose members are administrators.  On FreeBSD
-// only its members may use su(1).
+// AdminGroup is the group whose members are administrators: only they
+// may run commands as root, with doas(1) (see /etc/doas.conf) or su(1).
 const AdminGroup = "wheel"
 
 // Snapshot is a ZFS snapshot.

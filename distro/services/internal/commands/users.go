@@ -301,8 +301,8 @@ func admins(sys system.System) ([]string, error) {
 	return out, nil
 }
 
-// keepAnAdmin refuses to leave the system without an administrator: on
-// FreeBSD only administrators can become root with su(1).
+// keepAnAdmin refuses to leave the system without an administrator:
+// only administrators can run commands as root, with doas(1).
 func keepAnAdmin(sys system.System, name, action string) error {
 	list, err := admins(sys)
 	if err != nil {
@@ -667,7 +667,8 @@ func userCommands(sys system.System) []*core.Command {
 				// A request to encrypt the home folder at sign-in goes
 				// with the account, and comes back if it does.
 				intents := []core.Intent{{Kind: KindHomeEncryptAtSignIn, Target: name, To: effect.Absent},
-					{Kind: KindSSHKeys, Target: name, To: effect.Absent}}
+					{Kind: KindSSHKeys, Target: name, To: effect.Absent},
+					{Kind: KindSSHHomeFile, Target: name, To: effect.Absent}}
 				for _, g := range groups {
 					intents = append(intents, core.Intent{Kind: KindMember, Target: memberTarget(g, name), To: effect.Absent})
 				}

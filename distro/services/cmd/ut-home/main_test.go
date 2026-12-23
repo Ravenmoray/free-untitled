@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/commands"
 	"github.com/Ravenmoray/free-untitled/distro/services/internal/core"
@@ -246,5 +247,87 @@ func TestRekeys(t *testing.T) {
 	}
 	if k, err := f.Recover(rk); err != nil || !bytes.Equal(k, key) {
 		t.Fatalf("the recovery key: %v", err)
+	}
+}
+
+// A recovery key typed back right at sign-in is recorded as checked; one
+// that isn't is asked about at sign-in a day later, and a checked one
+// half a year later.
+func TestRecoveryKeyCheckIn(t *testing.T) {
+	sys, e, c := setup(t)
+	resp := e.Call(root, protocol.Request{Op: protocol.OpCall, Command: "encryption on",
+		Args: map[string]string{"name": "ada", "password": adaPW}})
+	if !resp.OK {
+		t.Fatalf("encryption on: %s", resp.Error.Message)
+	}
+	rk := regexp.MustCompile(`[0-9A-Z]{4}(-[0-9A-Z]{4}){5}`).FindString(string(resp.Data))
+	checkIn := func(after time.Duration) string {
+		now := time.Now().Add(after)
+		sys.SetClock(func() time.Time { return now })
+		var out strings.Builder
+		checkIn(c, "ada", now, &out, func(string, ...any) {})
+		return out.String()
+	}
+	if out := checkIn(time.Hour); out != "" {
+		t.Fatalf("asked about a key made an hour ago:\n%s", out)
+	}
+	out := checkIn(25 * time.Hour)
+	for _, want := range []string{"hasn't been checked", "ut encryption check-recovery-key ada", "ut encryption new-recovery-key ada"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("didn't say %q:\n%s", want, out)
+		}
+	}
+
+	var log strings.Builder
+	logf := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+	other, _, _ := homekey.NewRecoveryKey()
+	if recordChecked(c, "ada", other, logf) != exitFailed || !strings.Contains(log.String(), "can't record") {
+		t.Fatalf("another key was recorded: %s", log.String())
+	}
+	if recordChecked(c, "ada", rk, logf) != exitOK {
+		t.Fatalf("the key wasn't recorded: %s", log.String())
+	}
+	if strings.Contains(log.String(), rk) {
+		t.Fatal("the recovery key was logged")
+	}
+	if out := checkIn(100 * 24 * time.Hour); out != "" {
+		t.Fatalf("asked about a key checked 100 days ago:\n%s", out)
+	}
+	if out := checkIn(200 * 24 * time.Hour); !strings.Contains(out, "was last checked on") {
+		t.Fatalf("didn't ask about a key checked 200 days ago:\n%s", out)
+	}
+}
+
+// unlockRecorder stands in for the host, and keeps the key it's given.
+type unlockRecorder struct {
+	sys *system.Fake
+	key []byte
+	err error
+}
+
+func (u *unlockRecorder) Users() ([]system.User, error) { return u.sys.Users() }
+func (u *unlockRecorder) UnlockHomeWithKey(_ system.User, key []byte) error {
+	u.key = bytes.Clone(key)
+	return u.err
+}
+
+func TestMount(t *testing.T) {
+	sys, _, _ := setup(t)
+	h := &unlockRecorder{sys: sys}
+	var log strings.Builder
+	logf := func(f string, a ...any) { fmt.Fprintf(&log, f+"\n", a...) }
+	key, _ := homekey.NewKey()
+	if mount(h, "ada", homekey.Passphrase(key), logf) != exitOK || !bytes.Equal(h.key, key) {
+		t.Fatalf("didn't unlock with the key: %s", log.String())
+	}
+	if mount(h, "ada", "not a key", logf) != exitFailed || mount(h, "nobody", homekey.Passphrase(key), logf) != exitFailed {
+		t.Fatal("unlocked with a bad key or for nobody")
+	}
+	h.err = errors.New("zfs said no")
+	if mount(h, "ada", homekey.Passphrase(key), logf) != exitFailed || !strings.Contains(log.String(), "zfs said no") {
+		t.Fatalf("a failure wasn't logged: %s", log.String())
+	}
+	if strings.Contains(log.String(), homekey.Passphrase(key)) {
+		t.Fatal("the key was logged")
 	}
 }

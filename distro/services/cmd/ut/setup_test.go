@@ -131,6 +131,10 @@ func TestSetupAssistant(t *testing.T) {
 	if on, _, _ := sys.RCGet("sshd_enable"); on == "YES" {
 		t.Error("remote sign-in was turned on")
 	}
+	// The recovery key's end was typed back right, so it's checked.
+	if st, _ := sys.HomeState(system.User{Name: "grace", Home: "/home/grace"}); st.RecoveryKeyChecked.IsZero() {
+		t.Error("the recovery key wasn't recorded as checked")
+	}
 
 	// Every change is in the history, without the password, and the
 	// last can be undone like any other.
@@ -214,22 +218,32 @@ func TestPick(t *testing.T) {
 	}
 }
 
+// recorder answers calls, and keeps them.
+type recorder struct{ calls []protocol.Request }
+
+func (r *recorder) Do(req protocol.Request) (protocol.Response, error) {
+	r.calls = append(r.calls, req)
+	return protocol.Response{OK: true}, nil
+}
+
 func TestCheckWrittenDown(t *testing.T) {
 	const key = "7KQ2-M9XD-0A1B-C2D3-E4F5-G6H7"
 	for _, c := range []struct {
 		input string
+		right bool
 		err   error
 		want  []string
 	}{
-		{"e4f5-g6h7\n", nil, []string{"That's right."}},
-		{"G6H7\nE4F5G6H7\n", nil, []string{"That isn't how it ends", "  " + key, "That's right."}},
-		{"x\ny\nz\n", nil, []string{"Make a new recovery key once you can write it down: ut encryption new-recovery-key ada"}},
-		{"", errStopped, []string{"Make a new recovery key"}},
+		{"e4f5-g6h7\n", true, nil, []string{"That's right."}},
+		{"G6H7\nE4F5G6H7\n", true, nil, []string{"That isn't how it ends", "  " + key, "That's right."}},
+		{"x\ny\nz\n", false, nil, []string{"Make a new recovery key once you can write it down: ut encryption new-recovery-key ada"}},
+		{"", false, errStopped, []string{"Make a new recovery key"}},
 	} {
 		out := &strings.Builder{}
-		err := checkWrittenDown(bufio.NewReader(strings.NewReader(c.input)), out, "ada", key)
-		if err != c.err {
-			t.Errorf("%q: %v, want %v", c.input, err, c.err)
+		rec := &recorder{}
+		right, err := checkWrittenDown(rec, bufio.NewReader(strings.NewReader(c.input)), out, "ada", key)
+		if right != c.right || err != c.err {
+			t.Errorf("%q: %v, %v, want %v, %v", c.input, right, err, c.right, c.err)
 		}
 		for _, w := range c.want {
 			if !strings.Contains(out.String(), w) {
@@ -238,6 +252,14 @@ func TestCheckWrittenDown(t *testing.T) {
 		}
 		if strings.Count(out.String(), typeBackPrompt) > typeBackTries {
 			t.Errorf("%q: asked more than %d times:\n%s", c.input, typeBackTries, out)
+		}
+		// Only a key typed back right is recorded as checked.
+		switch {
+		case c.right && (len(rec.calls) != 1 || rec.calls[0].Command != "encryption check-recovery-key" ||
+			rec.calls[0].Args["recovery-key"] != key || rec.calls[0].Args["name"] != "ada"):
+			t.Errorf("%q: recorded %+v", c.input, rec.calls)
+		case !c.right && len(rec.calls) != 0:
+			t.Errorf("%q: recorded a check after a miss: %+v", c.input, rec.calls)
 		}
 	}
 }

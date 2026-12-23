@@ -197,10 +197,34 @@ func setupCommands(sys system.System) []*core.Command {
 					return nil, core.Usage(fmt.Sprintf("Create one first: %s user add NAME --admin --password", core.CLIName),
 						"Nobody could sign in to change settings: there's no administrator account.")
 				}
+				intents := []core.Intent{{Kind: KindSetup, Target: "setup", To: effect.Is("")}}
+				note := "The console and the desktop show the sign-in screen from now on."
+				// root is locked once someone can act as root
+				// without it: an administrator with a password,
+				// which doas asks for.
+				if pw, err := sys.Password("root"); err != nil {
+					return nil, err
+				} else if pw != "locked" && pw != "" {
+					withPassword := ""
+					for _, name := range list {
+						if apw, err := sys.Password(name); err != nil {
+							return nil, err
+						} else if strings.HasPrefix(apw, "fp:") {
+							withPassword = name
+							break
+						}
+					}
+					if withPassword != "" {
+						intents = append([]core.Intent{{Kind: KindPassword, Target: "root", To: effect.Is("locked")}}, intents...)
+						note += fmt.Sprintf(" root is locked: administrators such as %s run commands as root with doas, or sudo, and their own password.", withPassword)
+					} else {
+						note += fmt.Sprintf(" root isn't locked, as no administrator has a password to run commands as root with. Give one a password, then lock root: %s setup finish", core.CLIName)
+					}
+				}
 				return &core.Plan{
-					Intents:   []core.Intent{{Kind: KindSetup, Target: "setup", To: effect.Is("")}},
+					Intents:   intents,
 					Done:      "The computer is set up",
-					Note:      "The console and the desktop show the sign-in screen from now on.",
+					Note:      note,
 					Unchanged: "The computer is set up already.",
 				}, nil
 			},

@@ -54,7 +54,9 @@ func (f *Fake) HomeState(u User) (HomeState, error) {
 		st.Dataset = st.Parent + "/" + u.Name
 		st.Encrypted = fh.encrypted
 		st.Unlocked = fh.encrypted && fh.unlocked
-		st.RecoveryKey = fh.encrypted && fh.keyFile.Recovery != nil
+		if r := fh.keyFile.Recovery; fh.encrypted && r != nil {
+			st.RecoveryKey, st.RecoveryKeyChecked, st.RecoveryKeyCheckDue = true, r.Checked, r.CheckDue(f.now())
+		}
 		st.Snapshots = f.homeSnapshots(u.Name)
 		st.EncryptAtSignIn = st.EncryptAtSignIn && !fh.encrypted
 	}
@@ -222,6 +224,41 @@ func (f *Fake) NewRecoveryKey(u User, password string, recoveryPublic []byte) er
 		return err
 	}
 	return fh.keyFile.SetRecovery(key, recoveryPublic)
+}
+
+func (f *Fake) CheckRecoveryKey(u User, recoveryKey string, at time.Time) error {
+	return f.changeRecoveryLock(u, "check-recovery-key", func(k *homekey.File) error { return k.CheckRecovery(recoveryKey, at) })
+}
+
+func (f *Fake) SetRecoveryKeyChecked(u User, at time.Time) error {
+	return f.changeRecoveryLock(u, "recovery-key-checked", func(k *homekey.File) error {
+		k.Recovery.Checked = at.UTC().Truncate(time.Second)
+		return nil
+	})
+}
+
+func (f *Fake) changeRecoveryLock(u User, op string, change func(*homekey.File) error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fh := f.fsHomes[u.Name]
+	switch {
+	case fh == nil || !fh.encrypted:
+		return errors.New("the home folder isn't encrypted")
+	case fh.keyFile.Recovery == nil:
+		return homekey.ErrNoRecoveryKey
+	}
+	if err := f.fail(op, u.Name); err != nil {
+		return err
+	}
+	// Changed on a copy, so a wrong key changes nothing.
+	k := *fh.keyFile
+	r := *k.Recovery
+	k.Recovery = &r
+	if err := change(&k); err != nil {
+		return err
+	}
+	*fh.keyFile = k
+	return nil
 }
 
 func (f *Fake) LockHome(u User) error {

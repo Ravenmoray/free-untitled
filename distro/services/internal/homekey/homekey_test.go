@@ -192,3 +192,56 @@ func TestRecoveryKeyEndsWith(t *testing.T) {
 		t.Error("O, I and L aren't read as 0 and 1")
 	}
 }
+
+func TestCheckingTheRecoveryKey(t *testing.T) {
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rk, pub, err := NewRecoveryKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &File{Version: 1, User: "ada"}
+	if err := f.SetRecovery(key, pub); err != nil {
+		t.Fatal(err)
+	}
+	made := f.Recovery.Made
+	if made.IsZero() || !f.Recovery.Checked.IsZero() {
+		t.Fatalf("a new key: made %v, checked %v", made, f.Recovery.Checked)
+	}
+	// Unchecked: due a day after it was made.
+	if f.Recovery.CheckDue(made.Add(time.Hour)) || !f.Recovery.CheckDue(made.Add(25*time.Hour)) {
+		t.Fatal("an unchecked key isn't due a day after it was made")
+	}
+	other, _, _ := NewRecoveryKey()
+	if err := f.CheckRecovery(other, made); !errors.Is(err, ErrWrongRecoveryKey) {
+		t.Fatalf("another key: %v", err)
+	}
+	if !f.Recovery.Checked.IsZero() {
+		t.Fatal("a wrong key counted as a check")
+	}
+	at := made.Add(48 * time.Hour)
+	if err := f.CheckRecovery(strings.ToLower(rk), at); err != nil {
+		t.Fatal(err)
+	}
+	if !f.Recovery.Checked.Equal(at) {
+		t.Fatalf("checked %v, want %v", f.Recovery.Checked, at)
+	}
+	// Checked: due again after half a year.
+	if f.Recovery.CheckDue(at.Add(100*24*time.Hour)) || !f.Recovery.CheckDue(at.Add(200*24*time.Hour)) {
+		t.Fatal("a checked key isn't due again after half a year")
+	}
+	// A new recovery key starts unchecked.
+	if err := f.SetRecovery(key, pub); err != nil {
+		t.Fatal(err)
+	}
+	if !f.Recovery.Checked.IsZero() {
+		t.Fatal("a new recovery key kept the old one's check")
+	}
+	// A key file from before these were kept is due at once.
+	old := &RecoveryLock{}
+	if !old.CheckDue(time.Now()) {
+		t.Fatal("a key without a date isn't due")
+	}
+}

@@ -42,7 +42,7 @@ cd "$SRCDIR"
 "$STEP" "Shell syntax" "$LOGDIR/sh.log" sh -c '
 	for f in distro/*.sh distro/ci/*.sh distro/services/build.sh \
 	    distro/services/rc.d/utd distro/services/libexec/ut-console \
-	    distro/services/etc/profile.d/ut-home.sh \
+	    distro/services/etc/profile.d/ut-home.sh usr.bin/doas/sudo.sh \
 	    distro/desktop/build.sh; do
 		sh -n "$f" || exit 1
 	done'
@@ -51,7 +51,8 @@ cd "$SRCDIR"
     distro/test/vm.py distro/desktop/wallpaper.py
 if command -v mandoc >/dev/null 2>&1; then
 	"$STEP" "Manual pages" "$LOGDIR/mandoc.log" \
-	    mandoc -Tlint -W warning lib/libpam/modules/pam_ut_home/pam_ut_home.8
+	    mandoc -Tlint -W warning lib/libpam/modules/pam_ut_home/pam_ut_home.8 \
+	    usr.bin/doas/sudo.8
 else
 	echo ">>> mandoc isn't installed, so the manual pages weren't checked"
 fi

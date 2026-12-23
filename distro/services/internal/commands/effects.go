@@ -41,13 +41,15 @@ func Effects(sys system.System) effect.Set {
 		KindHomeLock:            homeLockHandler{sys},
 		KindHomeEncryptAtSignIn: homeRequestHandler{sys},
 		KindHomeRecoveryKey:     homeRecoveryKeyHandler{sys},
+		KindHomeRecoveryCheck:   homeRecoveryCheckHandler{sys},
 
 		KindTimeZone: timeZoneHandler{sys},
 		KindKeyboard: keyboardHandler{sys},
 		KindSetup:    setupHandler{sys},
 
-		KindCrashDumps: crashDumpsHandler{sys},
-		KindSSHKeys:    sshKeysHandler{sys},
+		KindCrashDumps:  crashDumpsHandler{sys},
+		KindSSHKeys:     sshKeysHandler{sys},
+		KindSSHHomeFile: sshHomeFileHandler{sys},
 	}
 }
 
