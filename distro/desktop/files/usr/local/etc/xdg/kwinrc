@@ -1,0 +1,13 @@
+[org.kde.kdecoration2]
+library=org.kde.breeze
+theme=Breeze
+# Close, minimize and maximize on the left of the title bar
+ButtonsOnLeft=XIA
+ButtonsOnRight=
+
+[Windows]
+Placement=Centered
+
+# No hot corner at the top left, where the menu bar's system menu is
+[Effect-overview]
+BorderActivate=9

@@ -41,11 +41,13 @@ done
 cd "$SRCDIR"
 "$STEP" "Shell syntax" "$LOGDIR/sh.log" sh -c '
 	for f in distro/*.sh distro/ci/*.sh distro/services/build.sh \
-	    distro/services/rc.d/utd distro/services/libexec/ut-console; do
+	    distro/services/rc.d/utd distro/services/libexec/ut-console \
+	    distro/desktop/build.sh; do
 		sh -n "$f" || exit 1
 	done'
 "$STEP" "Python syntax" "$LOGDIR/python.log" \
-    python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" distro/test/vm.py
+    python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" \
+    distro/test/vm.py distro/desktop/wallpaper.py
 if command -v mandoc >/dev/null 2>&1; then
 	"$STEP" "Manual pages" "$LOGDIR/mandoc.log" \
 	    mandoc -Tlint -W warning lib/libpam/modules/pam_ut_home/pam_ut_home.8

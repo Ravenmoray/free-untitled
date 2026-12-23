@@ -1,0 +1,5 @@
+# Passwords are kept by the system's own key store, once there is one;
+# no KDE wallet prompts in the meantime.
+[Wallet]
+Enabled=false
+First Use=false

@@ -1,0 +1,15 @@
+# ---- Packages
+# @SERVER@ is the build machine's file server.  @PROXY@, when not empty,
+# is its HTTP proxy, which the VM uses with the CA certificate served.
+[ -z "@PROXY@" ] || fetch -q -o /etc/ssl/build-proxy-ca.pem @SERVER@/ca.pem
+mkdir -p /usr/local/etc/pkg/repos
+printf '%s\n' 'FreeBSD-ports: { url: "https://pkg.FreeBSD.org/${ABI}/quarterly", mirror_type: "none" }' 'FreeBSD-ports-kmods: { url: "https://pkg.FreeBSD.org/${ABI}/kmods_quarterly_${VERSION_MINOR}", mirror_type: "none" }' > /usr/local/etc/pkg/repos/FreeBSD.conf
+[ -z "@PROXY@" ] || printf '%s\n' 'PKG_ENV { HTTPS_PROXY: "@PROXY@", SSL_CA_CERT_FILE: "/etc/ssl/build-proxy-ca.pem" } # build-proxy' >> /usr/local/etc/pkg.conf
+[timeout=1800] env $( [ -z "@PROXY@" ] || echo HTTPS_PROXY=@PROXY@ SSL_CA_CERT_FILE=/etc/ssl/build-proxy-ca.pem ) pkg bootstrap -y > /tmp/pkg.log 2>&1; s=$?; tail -3 /tmp/pkg.log; [ $s = 0 ]
+fetch -q -o /tmp/packages @SERVER@/packages
+[timeout=10800] pkg install -y $(grep -v -e '^#' -e '^$' /tmp/packages) > /tmp/pkg.log 2>&1; s=$?; tail -15 /tmp/pkg.log; [ $s = 0 ]
+pkg info -q | wc -l
+pkg clean -ay -q
+# The build machine's proxy isn't the image's
+sed -i '' '/# build-proxy$/d' /usr/local/etc/pkg.conf
+rm -f /etc/ssl/build-proxy-ca.pem /tmp/packages /tmp/pkg.log

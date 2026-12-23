@@ -1,0 +1,25 @@
+# ---- Desktop settings
+# files/, served as files.tar: KDE's defaults, the layout, the wallpaper
+fetch -q -o /tmp/files.tar @SERVER@/files.tar && tar -xf /tmp/files.tar -C / && rm /tmp/files.tar
+ls -1 /usr/local/share/xsessions
+@match ^plasmax11\.desktop$
+fc-list : family | grep -E '^(Source Sans 3|JetBrains Mono)$' | sort -u
+@match ^Source Sans 3$
+# The message bus, and the sign-in screen
+sysrc dbus_enable=YES sddm_enable=YES
+# KDE wants /proc, and bigger local socket buffers than the default.  X
+# reads each mouse and keyboard itself, so evdev leaves out sysmouse and
+# kbdmux, which would send every event twice (xorg-server's advice).
+grep -q '^proc' /etc/fstab || printf 'proc\t/proc\tprocfs\trw\t0\t0\n' >> /etc/fstab
+grep -q '^net.local.stream' /etc/sysctl.conf || printf '%s\n' 'net.local.stream.recvspace=65536' 'net.local.stream.sendspace=65536' >> /etc/sysctl.conf
+grep -q '^kern.evdev.rcpt_mask' /etc/sysctl.conf || echo 'kern.evdev.rcpt_mask=6' >> /etc/sysctl.conf
+# The demo account, which the sign-in screen signs in by itself
+printf 'demo\n' | ut user add demo --full-name Demo --password
+ut user list
+@match demo
+# The preview starts set up (mkimage.sh -c marks test images so), so the
+# sign-in screen, not the setup assistant, comes first
+ut setup status
+@match ^The computer is set up\.$
+zfs list -t snapshot -o name,used
+zfs list -o name,used,refer,compressratio

@@ -1,0 +1,24 @@
+# System-wide defaults for KDE apps and Plasma; each person's own
+# ~/.config/kdeglobals overrides them.
+
+[General]
+ColorScheme=BreezeLight
+AccentColor=27,127,142
+font=Source Sans 3,11,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Source Sans 3,11,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Source Sans 3,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Source Sans 3,9,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+TerminalApplication=konsole
+
+[KDE]
+LookAndFeelPackage=org.untitled.desktop
+widgetStyle=Breeze
+# Open files and folders with a double click
+SingleClick=false
+
+[Icons]
+Theme=breeze
+
+[WM]
+activeFont=Source Sans 3,11,-1,5,600,0,0,0,0,0,0,0,0,0,0,1

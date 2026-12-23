@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Wallpaper/Images",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Untitled contributors"
+            }
+        ],
+        "Id": "Untitled",
+        "License": "BSD-2-Clause",
+        "Name": "Waves"
+    }
+}

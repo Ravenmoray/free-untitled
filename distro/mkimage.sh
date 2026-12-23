@@ -198,9 +198,11 @@ grep 'type=dir' "$ROOT/METALOG" | cut -d ' ' -f 1 | sort -u \
 env LC_ALL=C sort -u "$ROOT/METALOG" > "$WORK/METALOG"
 
 echo ">>> Building the ZFS pool ($SIZE)"
+# Compressed as bsdinstall's pools are.  makefs writes the files below
+# uncompressed; what's written later, such as packages, is compressed.
 (cd "$ROOT" && "$MAKEFS" -t zfs -B little -D -N "$ROOT/etc" -s "$SIZE" \
     -o poolname=zroot -o bootfs=zroot/ROOT/default -o rootpath=/ \
-    -o 'fs=zroot;mountpoint=none' \
+    -o 'fs=zroot;mountpoint=none;compression=lz4' \
     -o 'fs=zroot/ROOT;mountpoint=none' \
     -o 'fs=zroot/ROOT/default;mountpoint=/;canmount=noauto' \
     -o 'fs=zroot/home;mountpoint=/home' \

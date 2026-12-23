@@ -1,0 +1,6 @@
+# Show the menus, so the menu bar can carry them
+[MainWindow]
+MenuBar=Enabled
+
+[General]
+ShowFullPath=false

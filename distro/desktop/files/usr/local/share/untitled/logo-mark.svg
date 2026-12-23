@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Placeholder mark for the menu bar: a ring and a dot.  Replaced when
+     the distribution has a name and a logo. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <circle cx="32" cy="32" r="22" fill="none" stroke="#232629" stroke-width="7"/>
+  <circle cx="32" cy="32" r="8" fill="#232629"/>
+</svg>

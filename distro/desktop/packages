@@ -1,0 +1,42 @@
+# Packages for the desktop preview, from FreeBSD's quarterly repository.
+# KDE Plasma 6 on X11, arranged in files/ to work like a Mac: a menu bar
+# with the app's menus at the top, a dock at the bottom.
+
+# Display: X, its fallback driver for firmware framebuffers (virtual
+# machines, and computers without a GPU driver yet), and tools the
+# tests use to drive the screen
+xorg-minimal
+xf86-video-scfb
+xrandr
+xprop
+xdotool
+
+# The desktop
+sddm
+plasma6-plasma-workspace
+plasma6-plasma-desktop
+plasma6-kwin-x11
+plasma6-breeze
+plasma6-plasma-integration-qt6
+plasma6-kdeplasma-addons
+plasma6-systemsettings
+plasma6-kde-cli-tools
+plasma6-kglobalacceld
+plasma6-kactivitymanagerd
+plasma6-kscreen
+plasma6-polkit-kde-agent-1
+plasma6-xdg-desktop-portal-kde
+plasma6-sddm-kcm
+xdg-user-dirs
+
+# Apps: files, terminal, text editor, pictures, archives, calculator
+dolphin
+konsole
+kate
+gwenview
+ark
+kcalc
+
+# Fonts: interface, fixed width
+source-sans-ttf
+jetbrains-mono

@@ -30,6 +30,7 @@ applications and few settings to manage — for amd64 and arm64 computers.
 | `distro/build.sh` | Builds world and kernel on FreeBSD or Linux. |
 | `distro/mkimage.sh` | Makes a bootable test disk image (ZFS) from a finished build. |
 | `distro/test/` | Boots a test image in QEMU and runs a script of checks in it. |
+| `distro/desktop/` | Makes the desktop preview image: KDE Plasma arranged like a Mac. |
 | `distro/ci/` | The steps CI runs, for GitHub Actions or any Ubuntu 24.04 machine. |
 | `.github/workflows/distro.yml` | Builds and tests both images on every push. |
 | `distro/services/` | The system services (`utd`) and command line (`ut`). |
@@ -126,7 +127,7 @@ A push keeps its compressed images for two weeks, as `image-amd64` and
 `image-arm64` on the run's page; unpack one with `zstd -d --sparse`.  A
 compiler cache carries over from one run to the next, so a push that
 changes little builds much faster than the first build, which takes
-about an hour and a half.  When a step fails, the run's summary page
+about an hour and three quarters.  When a step fails, the run's summary page
 shows its first errors, and the logs are kept as `logs-amd64` or
 `logs-arm64`.
 
@@ -137,6 +138,46 @@ sudo distro/ci/setup-ubuntu.sh
 distro/ci/services.sh
 distro/ci/image.sh amd64 ../ci build image test
 ```
+
+## Desktop preview
+
+`distro/desktop/` turns a test image into one that boots straight into
+a desktop: KDE Plasma 6 on X11, arranged to work like a Mac, with a menu
+bar along the top that carries the app's menus, a dock along the bottom
+with a trash at its end, window buttons on the left, and a double click
+to open things.  The colours, wallpaper and placeholder logo are our own.
+It's a prototype for trying things out, built from FreeBSD's packages;
+the desktop's real design comes later.
+
+```sh
+distro/mkimage.sh -c ../images/untitled-amd64.img
+distro/desktop/build.sh ../images/untitled-amd64.img ../images/untitled-desktop.img
+```
+
+`build.sh` boots the test image in QEMU, installs the packages in
+`distro/desktop/packages` from pkg.FreeBSD.org, adds the settings in
+`distro/desktop/files/` (the layout is the look-and-feel package's
+`layouts/org.kde.plasma.desktop-layout.js`), draws the wallpaper with
+`wallpaper.py`, and adds a `demo` account, password `demo`, which the
+sign-in screen signs in by itself.  Like the test image, it has no root
+password: it's for trying out, not for keeping anything on.  It took
+45 minutes under emulation, without KVM.  It needs a
+computer that starts from UEFI, as the QEMU command below does: X draws
+on the firmware's framebuffer.  To look at it:
+
+```sh
+cp /usr/share/OVMF/OVMF_VARS_4M.fd ../images/desktop-vars.fd
+qemu-system-x86_64 -accel kvm -cpu host -m 4096 -smp 4 \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,file=../images/desktop-vars.fd \
+    -drive file=../images/untitled-desktop.img,format=raw,if=virtio \
+    -device VGA,xres=1440,yres=900 -device qemu-xhci -device usb-tablet \
+    -nic user,model=e1000
+```
+
+or take screenshots: run `distro/test/vm.py IMAGE LOG --display 1440x900
+--memory 6144 --script distro/desktop/look.cmds` from the directory they
+should go in.
 
 ## Renaming
 
@@ -168,10 +209,10 @@ way, or rebase `distro/main` onto it.
    QEMU and show the branding.  *(Done: amd64 boots from UEFI and BIOS,
    arm64 from UEFI.)*
 3. **CI, then a FreeBSD build host** — every push builds amd64 and arm64
-   images, boots them and tests them.  *(Written: GitHub Actions on Linux
-   runners, since world, kernel and images all build on Linux.  Building
-   packages and install images with packages still needs a FreeBSD
-   host.)*
+   images, boots them and tests them.  *(CI done: GitHub Actions on Linux
+   runners, since world, kernel and images all build on Linux; both
+   images pass.  Building packages and install images with packages
+   still needs a FreeBSD host.)*
 4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
    permission tiers; then network and Wi-Fi, users, updates and encryption.
    *(Written: system, service, snapshot, user, network, wifi, update
@@ -187,7 +228,10 @@ way, or rebase `distro/main` onto it.
    graphical session with a global menu bar, a dock and a file manager.
    First step: evaluate existing open-source Qt components built for
    FreeBSD (for example those from the helloSystem project, after checking
-   their licences) against building a new shell.
+   their licences) against building a new shell.  *(Started: a preview
+   image with KDE Plasma 6 arranged like a Mac, from FreeBSD's packages;
+   see Desktop preview above.  Tested under emulation, with
+   screenshots.)*
 6. **Installer and first run** — a graphical installer and a first-run
    assistant (language, keyboard, user account, network) instead of
    bsdinstall's text screens.  *(Started: the first-run assistant runs

@@ -1,0 +1,5 @@
+# The preview image signs in by itself; locking it would only get in
+# the way.
+[Daemon]
+Autolock=false
+LockOnResume=false

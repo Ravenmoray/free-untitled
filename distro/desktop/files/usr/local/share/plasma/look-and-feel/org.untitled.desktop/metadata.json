@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Untitled contributors"
+            }
+        ],
+        "Category": "",
+        "Description": "A menu bar at the top, a dock at the bottom",
+        "Id": "org.untitled.desktop",
+        "License": "BSD-2-Clause",
+        "Name": "Untitled",
+        "Version": "0.1"
+    },
+    "X-Plasma-MainScript": "defaults"
+}

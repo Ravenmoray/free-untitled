@@ -1,0 +1,24 @@
+# Boot the desktop preview with a screen, let the demo account sign in by
+# itself, and take screenshots.  Run from the directory the screenshots
+# go in:
+#   distro/test/vm.py desktop.img look.log --display 1440x900 --check \
+#       --script distro/desktop/look.cmds
+#
+# ---- The desktop starts by itself
+[timeout=1800] n=0; until pgrep -u demo -x plasmashell > /dev/null || [ $n -ge 1700 ]; do sleep 5; n=$((n+5)); done; pgrep -u demo -x plasmashell > /dev/null && echo plasmashell is running
+service sddm status
+# Give Plasma time to draw its first layout under emulation
+@sleep 240
+@screenshot shots/1-desktop.png
+pgrep -lu demo | awk '{print $2}' | sort | tr '\n' ' '
+# ---- Files: Dolphin's menus show in the menu bar, as a Mac's do
+# (its icon is the dock's first)
+@click 523 862
+[timeout=900] n=0; until pgrep -u demo -x dolphin > /dev/null || [ $n -ge 800 ]; do sleep 5; n=$((n+5)); done; pgrep -u demo -x dolphin > /dev/null && echo dolphin is running
+@sleep 120
+@screenshot shots/2-files.png
+# ---- The menu behind the mark in the corner: apps, places, power
+@click 14 13
+@sleep 45
+@screenshot shots/3-menu.png
+@key esc
