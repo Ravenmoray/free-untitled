@@ -1,0 +1,86 @@
+# The smoke test CI runs on each new image, amd64 and arm64:
+#   distro/test/vm.py IMAGE LOG --check --script distro/test/smoke.cmds
+# It needs a fresh image from distro/mkimage.sh -c.  The passwords are
+# test data.  See distro/test/vm.py for the script syntax.
+
+# The system boots with its services running
+freebsd-version -ku
+uname -a
+service utd status
+@match is running
+ut system info
+ut service list
+@match sshd
+ut network list
+ut update versions
+ut snapshot list
+
+# A change is recorded in history, and undone
+ut system rename smoke-test | tee /tmp/rename.txt
+@match ut undo [0-9]+
+hostname
+@match ^smoke-test$
+ut history --limit 1
+@match Renamed the system to smoke-test
+ut undo $(sed -n 's/.*ut undo //p' /tmp/rename.txt)
+hostname
+@match ^untitled$
+
+# An encrypted home folder opens with its owner's password
+printf 'ada password 1\n' | ut user add ada --password
+su -m ada -c 'echo hello > /home/ada/note.txt'
+printf 'ada password 1\n' | ut encryption on ada | tee /root/ada-on.txt
+@match recovery key: [0-9A-Z]{4}(-[0-9A-Z]{4}){5}$
+sed -n 's/.*recovery key: //p' /root/ada-on.txt > /root/ada.rk
+stat -f '%Sp %Su' /home/.keys /home/.keys/ada
+@match ^drwx------ root$
+@match ^-rw------- root$
+zfs get -H -o value encryption,keystatus zroot/home/ada
+@match ^aes-256-gcm$
+@match ^unavailable$
+@login ada ada password 1
+cat ~/note.txt
+@match ^hello$
+zfs get -H -o value keystatus,mounted zroot/home/ada
+@match ^available$
+
+# passwd locks its key with the new password
+@passwd ada password 1|ada password 2
+@login root
+zfs get -H -o value keystatus zroot/home/ada
+@match ^unavailable$
+grep -c "locked ada's home folder key with their new password" /var/log/auth.log
+[exit=2] printf 'ada password 3\n' | ut user set-password ada
+@match current password
+
+# The recovery key sets a new password when the old one is forgotten
+[exit=2] printf 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA\nada password 3\n' | ut encryption recover ada
+@match isn't the recovery key
+printf '%s\nada password 3\n' "$(cat /root/ada.rk)" | ut encryption recover ada
+@login ada ada password 3
+cat ~/note.txt
+@match ^hello$
+@login root
+
+# Encrypting at the next sign-in shows the recovery key then
+printf 'bea password 1\n' | ut user add bea --password
+ut encryption on bea --at-sign-in
+@login bea bea password 1
+@match Your recovery key: [0-9A-Z]{4}(-[0-9A-Z]{4}){5}
+zfs get -H -o value encryption,keystatus zroot/home/bea
+@match ^aes-256-gcm$
+@match ^available$
+@login root
+
+# Turning encryption off, and deleting an account, delete the key files
+printf 'ada password 3\n' | ut encryption unlock ada
+ut encryption off ada
+cat /home/ada/note.txt
+@match ^hello$
+ut user delete bea --remove-home --confirm
+ls -A /home/.keys
+@nomatch \S
+
+# No password or recovery key is in a log or in history
+[exit=1] grep -E 'password [0-9]' /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl
+[exit=1] grep -F -f /root/ada.rk /var/log/auth.log /var/log/messages /var/db/utd/journal.jsonl
