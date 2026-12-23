@@ -156,6 +156,74 @@ Services publish an event whenever their state changes.  The desktop and
 appears in Settings at once, and vice versa.  Polling is used only where
 FreeBSD offers no event source.
 
+## Security posture
+
+Bugs are being found faster than ever, many of them by AI, and much of
+what runs on a computer is installed outside the operating system, where
+nothing keeps it current.  So one part of `utd` knows everything
+installed on the machine, watches for threats to it, and acts on them
+within the permission tiers.  Not built yet; the commands below are
+proposals.
+
+1. **Inventory.** A live list of everything installed, not only
+   packages: the base system, pkg, language packages (pip, npm, cargo,
+   Go modules), jails, firmware, and apps in home folders.  Each item
+   records where it came from, who installed it and how to update it, so
+   the system can keep current what it didn't install.  osquery runs on
+   FreeBSD and could seed it.
+2. **Threat feeds.** FreeBSD security advisories and errata notices,
+   VuXML, OSV.dev (which covers most language ecosystems), NVD, and
+   CISA's list of known exploited vulnerabilities, matched against the
+   inventory every few hours.  Feeds are downloaded whole and matched on
+   the machine, so the inventory never leaves it.
+3. **Exposure.** The agent reads each advisory and works out whether the
+   bug can be reached here: is the service running, is its port open, is
+   the risky feature turned on, does anything load the library?  A bug
+   that is exploited and reachable goes first; one in a library nothing
+   loads waits for the next update.
+4. **Mitigate, then patch.** First, within minutes, make the bug
+   unreachable: stop the service, block the port, or tighten the jail.
+   Then patch, into a new version for system software, with health
+   checks and automatic rollback.  Each step is an ordinary command, in
+   `ut history` and under the usual tiers: undoable system changes, such
+   as stopping an ordinary service, go ahead without asking, as any
+   change the agent makes does; firewall rules and remote access are
+   security-sensitive, so they're prepared and a person confirms.
+5. **Keys and certificates.** A registry of every secret on the machine:
+   SSH host and user keys, TLS certificates, home folder keys, package
+   signing keys, API tokens and the agent's cloud credentials.  For each,
+   it records where it is and what uses it, its algorithm, age and
+   expiry, and how to rotate it, never the secret itself.  ACME renews
+   public certificates, a small internal certificate authority (such as
+   step-ca) issues them for local services, and weak algorithms, such as
+   SHA-1 signatures and short RSA keys, are flagged with a plan to
+   replace them, as is key exchange that isn't post-quantum yet.
+6. **Daily self-check.** `pkg audit`, listening services and open
+   ports, configuration drift from a hardening baseline, keys and
+   certificates near expiry, and home folders that aren't encrypted,
+   reported in plain words for the person and for the agent to work
+   through.
+
+**Rotating keys is cautious.**  It is the one place where acting first
+can lock someone out: a new SSH host key breaks every client that knew
+the old one, a sign-in key replaced before its new half is everywhere
+it's needed shuts its owner out, and a home folder or disk key changed
+wrongly loses the files.  So rotating anything used to sign in, any home
+folder or disk key, package signing keys, and anything else whose
+mistake can't be undone by the system itself is security-sensitive,
+whoever asks: the service prepares everything (the new key made, the
+old one kept, the steps and the way back written out), and a person
+confirms.  Renewing a certificate without changing who trusts it, as
+ACME does, goes ahead.
+
+```
+ut security status              # the self-check's findings
+ut security inventory [--json]  # everything installed, and how it updates
+ut security advisories          # matches, with whether each is reachable
+ut security keys                # the key and certificate registry
+ut security rotate KEY          # security-sensitive: prepare, then confirm
+```
+
 ## Open questions
 
 - **Names** for the distribution and the CLI.
@@ -222,6 +290,16 @@ FreeBSD offers no event source.
   GELI under ZFS covers those, but only when installing, with a
   passphrase typed before the system starts.  Offer it as an installer
   option?
+- **Mitigating without asking.** Blocking a port only narrows what can
+  reach the machine, yet firewall changes are security-sensitive, so a
+  mitigation waits for a person, perhaps overnight.  Should the security
+  service be allowed to block a port or stop a remote-access service
+  unasked when an exploited bug is reachable, and the change can't cut
+  off the person's own way in, such as the SSH session they're using?
+- **How far the inventory looks.** Apps in home folders belong to their
+  owners, and an encrypted home folder can only be read while it's
+  unlocked.  Should the inventory read only what each person installed
+  through `ut`, or scan home folders too, and who sees the result?
 - **Supported hardware list.** Wi-Fi, graphics, sleep and Bluetooth
   support on FreeBSD varies by model, so pick reference laptops early
   and test on them.

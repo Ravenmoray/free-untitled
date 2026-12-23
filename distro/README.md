@@ -192,5 +192,12 @@ way, or rebase `distro/main` onto it.
    bsdinstall's text screens.
 7. **Updates** — our own pkgbase repository for the base system and a
    package repository for desktop components, with one-click updates.
-8. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
+8. **Security posture** — a part of `utd` that keeps an inventory of
+   everything installed, in and outside the base system, matches it
+   against security advisories, works out with the agent which bugs can
+   be reached here, mitigates them and then patches them, and keeps a
+   registry of keys and certificates.  Rotating keys stays
+   security-sensitive: the system prepares it and a person confirms.
+   See DESIGN.md.
+9. **arm64** — images for arm64 VMs and the boards FreeBSD supports well.
    *(The test image boots in QEMU; real hardware is next.)*
