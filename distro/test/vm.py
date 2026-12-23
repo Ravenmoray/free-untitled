@@ -421,9 +421,17 @@ try:
         send(cmd + "; echo \"@@EXIT@@$?@@\"\r")
         out, (code,) = expect(r"@@EXIT@@(\d+)@@", timeout)
         expect(r"@@PROMPT@@ ", 30)
-        # Drop the echoed command line.
+        # Drop the echoed command line, which ends with the marker.  It
+        # can come twice, when the line arrives before the shell's line
+        # editor has the terminal: once from the terminal, then from the
+        # editor.  A long line can wrap, so drop everything up to the
+        # last echo.
         lines = out.replace("\r", "").split("\n")
-        if lines and cmd[:20] in lines[0]:
+        echoed = [i for i, l in enumerate(lines[:12])
+                  if 'echo "@@EXIT@@$?@@"' in l]
+        if echoed:
+            lines = lines[echoed[-1] + 1:]
+        elif lines and cmd[:20] in lines[0]:
             lines = lines[1:]
         last = "\n".join(lines).rstrip()
         print(f"$ {cmd}")
