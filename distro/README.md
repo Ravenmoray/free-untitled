@@ -29,6 +29,9 @@ applications and few settings to manage — for amd64 and arm64 computers.
 | `distro/src.conf` | Build options for the base system, see src.conf(5). |
 | `distro/build.sh` | Builds world and kernel on FreeBSD or Linux. |
 | `distro/mkimage.sh` | Makes a bootable test disk image (ZFS) from a finished build. |
+| `distro/test/` | Boots a test image in QEMU and runs a script of checks in it. |
+| `distro/ci/` | The steps CI runs, for GitHub Actions or any Ubuntu 24.04 machine. |
+| `.github/workflows/distro.yml` | Builds and tests both images on every push. |
 | `distro/services/` | The system services (`utd`) and command line (`ut`). |
 | `distro/brand.sh` | Regenerates `distro/branding/` from `distro.conf`. |
 | `distro/branding/` | Generated boot menu lettering and login message. |
@@ -99,6 +102,41 @@ qemu-system-aarch64 -M virt -cpu cortex-a72 -m 4096 -nographic \
 Making install images that contain packages, and building packages with
 poudriere, still need a FreeBSD host (see the roadmap).
 
+## Continuous integration
+
+GitHub Actions runs `.github/workflows/distro.yml` for every push to
+`distro/main` and every pull request for it, unless only Markdown files
+changed:
+
+- **Services** runs `distro/ci/services.sh`: gofmt, go vet for Linux and
+  FreeBSD, the tests with the race detector, a build of `ut`, `utd` and
+  `ut-home` for both architectures, and checks of the shell scripts and
+  manual pages.
+- **Image (amd64)** and **Image (arm64)** run `distro/ci/image.sh`,
+  which builds world and kernel, makes a test image, boots it in QEMU
+  and runs `distro/test/smoke.cmds` in it with `distro/test/vm.py
+  --check`.  The test checks that the services run and a change can be
+  undone.  It checks that an encrypted home folder opens at sign-in, is
+  locked again with the new password after passwd, and gets a new
+  password with its recovery key.  It encrypts a home folder at sign-in,
+  and checks that no password or recovery key gets into a log.
+
+A push keeps its compressed images for two weeks, as `image-amd64` and
+`image-arm64` on the run's page; unpack one with `zstd -d --sparse`.  A
+compiler cache carries over from one run to the next, so a push that
+changes little builds much faster than the first build, which takes
+about an hour and a half.  When a step fails, the run's summary page
+shows its first errors, and the logs are kept as `logs-amd64` or
+`logs-arm64`.
+
+The same steps run on any Ubuntu 24.04 machine:
+
+```sh
+sudo distro/ci/setup-ubuntu.sh
+distro/ci/services.sh
+distro/ci/image.sh amd64 ../ci build image test
+```
+
 ## Renaming
 
 1. Edit `distro/distro.conf`.
@@ -128,9 +166,11 @@ way, or rebase `distro/main` onto it.
 2. **Bootable test image** — amd64 and arm64 disk images that boot in
    QEMU and show the branding.  *(Done: amd64 boots from UEFI and BIOS,
    arm64 from UEFI.)*
-3. **FreeBSD build host and CI** — a FreeBSD machine or VM-based CI job
-   that builds amd64 and arm64 images on every push, since packaging and
-   image steps need FreeBSD.
+3. **CI, then a FreeBSD build host** — every push builds amd64 and arm64
+   images, boots them and tests them.  *(Written: GitHub Actions on Linux
+   runners, since world, kernel and images all build on Linux.  Building
+   packages and install images with packages still needs a FreeBSD
+   host.)*
 4. **Services and CLI** — `utd` and `ut` with history, undo, dry runs and
    permission tiers; then network and Wi-Fi, users, updates and encryption.
    *(Written: system, service, snapshot, user, network, wifi, update

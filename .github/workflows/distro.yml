@@ -1,0 +1,141 @@
+# Build and test the distribution on every push to distro/main and every
+# pull request for it: check the system services, and for amd64 and
+# arm64 build world and kernel, make a test image, boot it and run
+# distro/test/smoke.cmds in it.  Pushes keep the compressed images for
+# two weeks, to download from the run's page.
+#
+# The scripts in distro/ci do the work, so the same steps can be run on
+# any Ubuntu 24.04 machine; see distro/README.md.
+name: Build and test
+
+on:
+  push:
+    branches: [ distro/main ]
+    paths-ignore: [ '**.md' ]
+  pull_request:
+    branches: [ distro/main ]
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push makes an older run of the same branch pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  services:
+    name: Services
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: distro/services/go.mod
+          cache-dependency-path: distro/services/go.sum
+      - name: Install mandoc
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends mandoc
+      - name: Check the services, scripts and manual pages
+        run: distro/ci/services.sh "$RUNNER_TEMP/logs"
+
+  image:
+    name: Image (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    # A build without a compiler cache takes about an hour and a half.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ amd64, arm64 ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: distro/services/go.mod
+          cache-dependency-path: distro/services/go.sum
+      - name: Choose where to build
+        # A build takes about 25 GB.  The runner's second disk, at /mnt,
+        # usually has the most room.
+        run: |
+          df -h / /mnt 2>/dev/null || df -h /
+          root=$(df --output=avail -k / | tail -1)
+          mnt=$(df --output=avail -k /mnt 2>/dev/null | tail -1 || echo 0)
+          if [ "${mnt:-0}" -gt "$root" ]; then
+            sudo mkdir -p /mnt/build
+            sudo chown "$(id -u):$(id -g)" /mnt/build
+            build=/mnt/build
+          else
+            build=$HOME/build
+            mkdir -p "$build"
+          fi
+          free=$(df --output=avail -k "$build" | tail -1)
+          if [ "$free" -lt 35000000 ]; then
+            echo "Making room: only $((free / 1048576)) GB free"
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                /opt/hostedtoolcache/CodeQL
+            df -h "$build"
+          fi
+          {
+            echo "OBJDIR=$build/obj"
+            echo "CCACHE_DIR=$build/ccache"
+            echo "CCACHE_MAXSIZE=3G"
+            echo "OUT=$build/out"
+          } >> "$GITHUB_ENV"
+      - name: Install the toolchain and QEMU
+        run: sudo distro/ci/setup-ubuntu.sh
+      - name: Let QEMU use KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+                sudo tee /etc/udev/rules.d/99-kvm.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          else
+            echo "No KVM here: the test runs under emulation, more slowly"
+          fi
+      - name: Restore the compiler cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.arch }}-
+      - name: Build world and kernel
+        run: distro/ci/image.sh ${{ matrix.arch }} "$OUT" build
+      - name: Save the compiler cache
+        # Even after a failure or a cancel, so the next run starts ahead.
+        if: always() && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.arch }}-${{ github.sha }}
+      - name: Make the image
+        run: distro/ci/image.sh ${{ matrix.arch }} "$OUT" image
+      - name: Test the image
+        run: distro/ci/image.sh ${{ matrix.arch }} "$OUT" test
+      - name: Compress the image
+        if: github.event_name != 'pull_request'
+        run: distro/ci/image.sh ${{ matrix.arch }} "$OUT" pack
+      - name: Keep the image
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: |
+            ${{ env.OUT }}/*.img.zst
+            ${{ env.OUT }}/*.img.zst.sha256
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.arch }}
+          path: ${{ env.OUT }}/logs
+          retention-days: 14
