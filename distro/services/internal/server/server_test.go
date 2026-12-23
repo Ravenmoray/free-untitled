@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,7 +50,22 @@ func TestOverSocket(t *testing.T) {
 	if err != nil || len(specs) < 10 {
 		t.Fatalf("registry: %d specs, err %v", len(specs), err)
 	}
-	resp, err := c.Do(protocol.Request{Op: protocol.OpCall, Command: "service enable", Args: map[string]string{"name": "ntpd"}})
+	// A change the caller may make: root changes a system setting, and
+	// anyone else, such as CI's runner, their own account's full name.
+	req := protocol.Request{Op: protocol.OpCall, Command: "service enable", Args: map[string]string{"name": "ntpd"}}
+	done := "Enabled ntpd"
+	if os.Getuid() != 0 {
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sys.AddUser(system.User{Name: me.Username, UID: 1500, GID: 1500, Home: "/home/" + me.Username, Shell: "/bin/sh"}); err != nil {
+			t.Fatal(err)
+		}
+		req = protocol.Request{Op: protocol.OpCall, Command: "user set-full-name", Args: map[string]string{"name": me.Username, "full-name": "Test Runner"}}
+		done = "full name to Test Runner"
+	}
+	resp, err := c.Do(req)
 	if err != nil || !resp.OK {
 		t.Fatalf("call: %+v, err %v", resp, err)
 	}
@@ -60,7 +76,7 @@ func TestOverSocket(t *testing.T) {
 
 	select {
 	case ev := <-events:
-		if !strings.Contains(ev.Text, "Enabled ntpd") {
+		if !strings.Contains(ev.Text, done) {
 			t.Fatalf("event %q", ev.Text)
 		}
 	case <-time.After(2 * time.Second):
