@@ -54,7 +54,8 @@ func (f *Fake) HomeState(u User) (HomeState, error) {
 		st.Dataset = st.Parent + "/" + u.Name
 		st.Encrypted = fh.encrypted
 		st.Unlocked = fh.encrypted && fh.unlocked
-		if r := fh.keyFile.Recovery; fh.encrypted && r != nil {
+		if fh.encrypted && fh.keyFile != nil && fh.keyFile.Recovery != nil {
+			r := fh.keyFile.Recovery
 			st.RecoveryKey, st.RecoveryKeyChecked, st.RecoveryKeyCheckDue = true, r.Checked, r.CheckDue(f.now())
 		}
 		st.Snapshots = f.homeSnapshots(u.Name)
